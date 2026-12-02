@@ -1,0 +1,12 @@
+node_modules/
+cdk.out/
+coverage/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+cdk.context.json
+cdk-outputs*.json
+*.log
+.DS_Store
