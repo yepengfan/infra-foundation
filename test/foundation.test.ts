@@ -1,12 +1,7 @@
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
-import {
-  SYNTHETIC_ACCOUNT,
-  SYNTHETIC_HOSTED_ZONE_ID,
-  SYNTHETIC_REGION,
-  hostedZoneContextKey,
-} from '../infra/environment.js';
+import { hostedZoneContextKey } from '../infra/environment.js';
 import {
   FOUNDATION_SSM_PARAMETERS,
   FOUNDATION_STACK_NAME,
@@ -15,9 +10,12 @@ import {
 } from '../infra/foundation-config.js';
 import { InfraFoundationStack } from '../infra/foundation-stack.js';
 
+const TEST_ACCOUNT = '111122223333';
+const TEST_REGION = 'ap-southeast-2';
+const TEST_HOSTED_ZONE_ID = 'Z0123456789ABCDEFGH';
 const config = loadFoundationConfig('config/foundation.json');
 
-function synthFoundation(account = SYNTHETIC_ACCOUNT, region = SYNTHETIC_REGION, zoneId = SYNTHETIC_HOSTED_ZONE_ID) {
+function synthFoundation(account = TEST_ACCOUNT, region = TEST_REGION, zoneId = TEST_HOSTED_ZONE_ID) {
   const app = new App({
     context: {
       [hostedZoneContextKey(account, region, config.domainName)]: {
@@ -65,7 +63,7 @@ describe('InfraFoundationStack', () => {
       DeletionPolicy: 'Retain',
       UpdateReplacePolicy: 'Retain',
       Properties: {
-        HostedZoneId: SYNTHETIC_HOSTED_ZONE_ID,
+        HostedZoneId: TEST_HOSTED_ZONE_ID,
         Name: 'yepengfan.com.',
         Type: 'MX',
         ResourceRecords: ['10 mx1.improvmx.com', '20 mx2.improvmx.com'],
@@ -76,7 +74,7 @@ describe('InfraFoundationStack', () => {
       DeletionPolicy: 'Retain',
       UpdateReplacePolicy: 'Retain',
       Properties: {
-        HostedZoneId: SYNTHETIC_HOSTED_ZONE_ID,
+        HostedZoneId: TEST_HOSTED_ZONE_ID,
         Name: 'yepengfan.com.',
         Type: 'TXT',
         ResourceRecords: ['"v=spf1 include:spf.improvmx.com include:_spf.google.com ~all"'],
@@ -87,7 +85,7 @@ describe('InfraFoundationStack', () => {
       DeletionPolicy: 'Retain',
       UpdateReplacePolicy: 'Retain',
       Properties: {
-        HostedZoneId: SYNTHETIC_HOSTED_ZONE_ID,
+        HostedZoneId: TEST_HOSTED_ZONE_ID,
         Name: '_dmarc.yepengfan.com.',
         Type: 'TXT',
         ResourceRecords: ['"v=DMARC1; p=none"'],
@@ -109,7 +107,7 @@ describe('InfraFoundationStack', () => {
         DomainValidationOptions: Match.arrayWith([
           Match.objectLike({
             DomainName: 'yepengfan.com',
-            HostedZoneId: SYNTHETIC_HOSTED_ZONE_ID,
+            HostedZoneId: TEST_HOSTED_ZONE_ID,
           }),
         ]),
       },
@@ -128,7 +126,7 @@ describe('InfraFoundationStack', () => {
       Name: FOUNDATION_SSM_PARAMETERS.hostedZoneId,
       Type: 'String',
       Tier: 'Standard',
-      Value: SYNTHETIC_HOSTED_ZONE_ID,
+      Value: TEST_HOSTED_ZONE_ID,
     });
 
     template.hasResourceProperties('AWS::SSM::Parameter', {

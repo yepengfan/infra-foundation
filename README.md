@@ -20,16 +20,17 @@ Long-lived AWS CDK (TypeScript) foundation stack (`InfraFoundation`) for `yepeng
 
 ## Public repository safety and local checks
 
-This repository is public: never commit an AWS account ID, hosted zone ID, IP address, or `cdk.context.json`. Account and region come from environment variables (`AWS_ACCOUNT_ID`, `AWS_REGION`), GitHub secrets, or CDK context (`-c account=... -c region=...`). Offline runs synthesize with synthetic placeholders (`000000000000` / `Z00000000000000000000`) and zero AWS calls; target-account or credentialed runs fail closed unless real lookup context is supplied.
+This repository is public: never commit an AWS account ID, hosted zone ID, IP address, or `cdk.context.json`. Deployable code has no dummy or fallback account/zone values; it requires explicit `account`, `region`, and hosted-zone lookup context (via `AWS_ACCOUNT_ID` / `AWS_REGION`, `CDK_DEFAULT_*`, or CDK context) and fails closed if any value is missing, empty, or malformed.
 
 Requires Node `22.18.0` (see `.nvmrc`):
 
 ```sh
 npm ci
 npm run check
-npm run synth
 npm run audit:ci
 ```
+
+`npm run check` runs TypeScript type-checking, ESLint, and Vitest, including offline CDK template and CLI synthesis tests using test-only fixtures in a temporary directory. Running `npm run synth` directly requires an explicit account, region, and hosted-zone entry in gitignored `cdk.context.json`.
 
 ## First-time cutover from manual Route 53 and ACM resources
 

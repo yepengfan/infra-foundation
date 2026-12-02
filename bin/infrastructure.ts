@@ -1,14 +1,15 @@
+import { fileURLToPath } from 'node:url';
 import { App } from 'aws-cdk-lib';
-import { ensureOfflineHostedZoneContext, resolveEnvironment } from '../infra/environment.js';
+import { resolveEnvironment } from '../infra/environment.js';
 import { FOUNDATION_STACK_NAME, loadFoundationConfig } from '../infra/foundation-config.js';
 import { InfraFoundationStack } from '../infra/foundation-stack.js';
 
+const configPath = fileURLToPath(new URL('../config/foundation.json', import.meta.url));
 const app = new App();
-const foundation = loadFoundationConfig('config/foundation.json');
-const resolved = resolveEnvironment(app, process.env);
-ensureOfflineHostedZoneContext(app, resolved, foundation.domainName);
+const foundation = loadFoundationConfig(configPath);
+const env = resolveEnvironment(app, process.env);
 
 new InfraFoundationStack(app, FOUNDATION_STACK_NAME, {
-  env: { account: resolved.account, region: resolved.region },
+  env,
   config: foundation,
 });

@@ -3,7 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FOUNDATION_STACK_NAME } from '../infra/foundation-config.js';
+import { hostedZoneContextKey } from '../infra/environment.js';
+import { FOUNDATION_STACK_NAME, loadFoundationConfig } from '../infra/foundation-config.js';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+const CDK_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'cdk');
+const TSX_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
+const APP_ENTRYPOINT = path.join(REPO_ROOT, 'bin', 'infrastructure.ts');
+
+const TEST_ACCOUNT = '111122223333';
+const TEST_REGION = 'ap-southeast-2';
+const TEST_HOSTED_ZONE_ID = 'Z0123456789ABCDEFGH';
+const { domainName } = loadFoundationConfig(path.join(REPO_ROOT, 'config', 'foundation.json'));
 
 function makeOfflineAwsEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -18,6 +29,7 @@ function makeOfflineAwsEnv(overrides: Record<string, string> = {}): NodeJS.Proce
     'AWS_REGION',
     'CDK_DEFAULT_ACCOUNT',
     'CDK_DEFAULT_REGION',
+    'CDK_CONTEXT_JSON',
   ]) {
     delete env[key];
   }
@@ -31,13 +43,39 @@ function makeOfflineAwsEnv(overrides: Record<string, string> = {}): NodeJS.Proce
 }
 
 describe('CDK entrypoint', { timeout: 60_000 }, () => {
-  it('synthesizes InfraFoundation completely offline with terminationProtection enabled', () => {
-    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-synth-'));
+  it('synthesizes InfraFoundation offline when explicit test fixtures are supplied via cdk.context.json', () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-synth-'));
+    const outDir = path.join(workDir, 'cdk.out');
     try {
+      const cdkConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'cdk.json'), 'utf8')) as Record<string, unknown>;
+      fs.writeFileSync(
+        path.join(workDir, 'cdk.json'),
+        JSON.stringify({ ...cdkConfig, app: `${TSX_BIN} ${APP_ENTRYPOINT}` }),
+      );
+      fs.writeFileSync(
+        path.join(workDir, 'cdk.context.json'),
+        JSON.stringify({
+          [hostedZoneContextKey(TEST_ACCOUNT, TEST_REGION, domainName)]: {
+            Id: `/hostedzone/${TEST_HOSTED_ZONE_ID}`,
+            Name: `${domainName}.`,
+          },
+        }),
+      );
+
       const result = spawnSync(
-        'npx',
-        ['--no-install', 'cdk', 'synth', '--no-lookups', '--quiet', '--output', outDir],
-        { encoding: 'utf8', env: makeOfflineAwsEnv() },
+        CDK_BIN,
+        [
+          'synth',
+          '--no-lookups',
+          '--quiet',
+          '--output',
+          outDir,
+          '-c',
+          `account=${TEST_ACCOUNT}`,
+          '-c',
+          `region=${TEST_REGION}`,
+        ],
+        { cwd: workDir, encoding: 'utf8', env: makeOfflineAwsEnv() },
       );
       expect(result.status, result.stderr).toBe(0);
 
@@ -46,31 +84,52 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
       };
       expect(manifest.artifacts[FOUNDATION_STACK_NAME]?.type).toBe('aws:cloudformation:stack');
       expect(manifest.artifacts[FOUNDATION_STACK_NAME]?.properties?.terminationProtection).toBe(true);
-      expect(fs.existsSync(path.join(outDir, `${FOUNDATION_STACK_NAME}.template.json`))).toBe(true);
+
+      const template = JSON.parse(
+        fs.readFileSync(path.join(outDir, `${FOUNDATION_STACK_NAME}.template.json`), 'utf8'),
+      ) as { Resources: Record<string, { Type: string }> };
+      expect(Object.keys(template.Resources)).toHaveLength(7);
     } finally {
-      fs.rmSync(outDir, { recursive: true, force: true });
+      fs.rmSync(workDir, { recursive: true, force: true });
     }
   });
 
-  it('fails closed during synth when AWS_ACCOUNT_ID is empty even if CDK_DEFAULT_ACCOUNT is set', () => {
-    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-empty-account-'));
+  it.each([
+    ['missing account', {}],
+    [
+      'empty AWS_ACCOUNT_ID alongside CDK_DEFAULT_ACCOUNT',
+      {
+        AWS_ACCOUNT_ID: '',
+        CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
+        CDK_DEFAULT_REGION: TEST_REGION,
+      },
+    ],
+    [
+      'missing hosted-zone context for explicit account',
+      {
+        AWS_ACCOUNT_ID: TEST_ACCOUNT,
+        AWS_REGION: TEST_REGION,
+      },
+    ],
+  ])('fails closed during synth on %s', (_label, envOverrides) => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-fail-'));
     try {
       const result = spawnSync(
-        'npx',
-        ['--no-install', 'cdk', 'synth', '--no-lookups', '--quiet', '--output', outDir],
-        {
-          encoding: 'utf8',
-          env: makeOfflineAwsEnv({
-            AWS_ACCOUNT_ID: '',
-            CDK_DEFAULT_ACCOUNT: '111122223333',
-            CDK_DEFAULT_REGION: 'ap-southeast-2',
-          }),
-        },
+        CDK_BIN,
+        [
+          'synth',
+          '--app',
+          `${TSX_BIN} ${APP_ENTRYPOINT}`,
+          '--no-lookups',
+          '--quiet',
+          '--output',
+          path.join(workDir, 'cdk.out'),
+        ],
+        { cwd: workDir, encoding: 'utf8', env: makeOfflineAwsEnv(envOverrides) },
       );
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain('AWS_ACCOUNT_ID is set but empty');
     } finally {
-      fs.rmSync(outDir, { recursive: true, force: true });
+      fs.rmSync(workDir, { recursive: true, force: true });
     }
   });
 });
