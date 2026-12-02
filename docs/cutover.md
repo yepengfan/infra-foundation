@@ -27,7 +27,7 @@ aws route53 list-resource-record-sets \
 
 If an earlier attempt left `InfraFoundation` in `ROLLBACK_COMPLETE`, [clear the failed stack](#recover-from-a-failed-create) before requesting a new plan.
 
-Update the deployed `InfraFoundationGitHubTrust` stack before the plan runs. Review the planned additions on `main`. Once the backup is saved, approve the waiting `production` deployment with the records in place. [Trust stack instructions](github-actions.md#one-time-aws-setup)
+Update the deployed `InfraFoundationGitHubTrust` stack before the plan runs. If you need a fresh plan, re-run `validate` for the current push to `main` after the trust stack is current. Review the planned additions, then approve the waiting `production` deployment with the records in place once the backup is saved. [Trust stack instructions](github-actions.md#one-time-aws-setup)
 
 ### 3. Check the result
 
@@ -74,7 +74,7 @@ Check the DNS results against the configured MX, SPF, and DMARC values. Confirm 
 
 Inspect the failed stack events and any resources left in Route 53, ACM, and SSM. CloudFormation can retain DNS records and certificates after rollback. Verify that an orphaned certificate is unused before deleting it. [CloudFormation deletion policies](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
 
-After `InfraFoundation` reaches `ROLLBACK_COMPLETE`, disable its termination protection if enabled, delete the failed stack, and wait for deletion. Re-run `validate` for the current push to `main` to trigger a fresh plan.
+After `InfraFoundation` reaches `ROLLBACK_COMPLETE`, disable its termination protection if enabled, delete the failed stack, and wait for deletion. Return to step 2 to check the trust stack and request a fresh plan.
 
 ### Deletion fallback for an existing DNS record conflict
 
