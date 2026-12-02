@@ -103,6 +103,6 @@ Use GitHub's default immutable OIDC subject format with the prefix in `config/gi
 
 1. Open **Actions > plan and apply** after `validate` succeeds on a push to `main`. The workflow checks both environments and the current revision before signing in to AWS. Plan stops if it cannot assume the plan role or if the deployed IAM trust stack differs from the source.
 2. Review the plan in the run summary. It lists the change set name, resource actions, and manifest digest. Use the name to inspect the change set in the CloudFormation console. If the plan has no changes, the run ends without requesting approval.
-3. For the first `CREATE`, back up DNS and leave the existing records in place. In GitHub Actions, select **Review deployments**, choose `production`, and approve. Apply rechecks `main` and verifies the manifest and native CloudFormation template before executing the reviewed change set. Check the result and use the deletion fallback only if CloudFormation rejects an existing record. [First deployment cutover](cutover.md)
+3. In GitHub Actions, select **Review deployments**, choose `production`, and approve. Apply rechecks `main` and verifies the manifest and native CloudFormation template before executing the reviewed change set. [Post-deploy checks and recovery](recovery.md)
 
 The manifest is retained for seven days. If the revision is stale or the manifest has expired, validate the current `main` revision again to generate a fresh plan.

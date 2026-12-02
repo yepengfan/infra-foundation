@@ -240,16 +240,10 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     expect(read('output')).toContain('has_changes=true');
     const summary = read('summary');
     expect(summary).toContain(`| ${action} | Mail | AWS::Route53::RecordSet | False |`);
-    const cutover = '**First CREATE:** Back up DNS before approving production.';
-    if (operation === 'create') {
-      expect(summary).toContain(cutover);
-      expect(summary).toContain('Leave existing records in place for this attempt.');
-      expect(summary).toContain('Check the apply result.');
-      expect(summary).toContain('Use the deletion fallback only if CloudFormation rejects an existing record.');
-      expect(summary).toContain(`https://github.com/yepengfan/infra-foundation/blob/${source}/docs/cutover.md`);
-    } else {
-      expect(summary).not.toContain(cutover);
-    }
+    const recoveryUrl = `https://github.com/yepengfan/infra-foundation/blob/${source}/docs/recovery.md`;
+    expect(summary.split('\n').filter((line) => line.startsWith('> '))).toEqual(operation === 'create'
+      ? [`> **CREATE:** Leave existing DNS records in place. [Post-deploy checks and recovery](${recoveryUrl})`]
+      : []);
     expect(calls().map(({ args }) => args[1])).not.toContain('execute-change-set');
     assertSafeOutput(read('summary') + read('plan.json') + planned.stdout + planned.stderr);
 
