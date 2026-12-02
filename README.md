@@ -32,8 +32,6 @@ npm run audit:ci
 
 `npm run check` runs TypeScript type-checking, ESLint, and Vitest, including offline CDK template and CLI synthesis tests using test-only fixtures in a temporary directory. Running `npm run synth` directly requires an explicit account, region, and hosted-zone entry in gitignored `cdk.context.json`.
 
-The GitHub Actions `validate` workflow runs these checks and `actionlint` on non-bot pull requests and pushes to `main`, without AWS credentials.
-
 ## First-time cutover from manual Route 53 and ACM resources
 
 Run this ordered cutover once CI deployment (`infra-foundation-deploy` + workflows) is in place. Removing the manual records immediately before approving the waiting CloudFormation `CREATE` change set keeps the mail gap to a few minutes.
