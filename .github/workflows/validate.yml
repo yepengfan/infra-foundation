@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   verify:
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

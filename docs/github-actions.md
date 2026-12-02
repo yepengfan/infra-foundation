@@ -1,10 +1,10 @@
 # GitHub Actions deployment permissions
 
-`InfraFoundationGitHubTrust` grants GitHub Actions access to the existing AWS OIDC provider. The **plan** role creates unexecuted change sets for `InfraFoundation` using the dedicated CloudFormation execution role. The **apply** role inspects and executes those change sets and sets termination protection. The deployment workflow will be added separately.
+`InfraFoundationGitHubTrust` grants GitHub Actions access to the existing AWS OIDC provider. The **plan** role creates unexecuted change sets for `InfraFoundation` using the dedicated CloudFormation execution role. The **apply** role inspects and executes those change sets and sets termination protection.
 
 Both roles require the immutable subject for `yepengfan/infra-foundation` and their exact GitHub environment. They obtain the hosted zone ID from the trust stack's `HostedZoneId` output. Plan can also read the trust stack template so CI can verify the deployed permissions match the source.
 
-CloudFormation can manage the apex MX and SPF, the DMARC TXT, and the apex ACM validation CNAME in the existing hosted zone. It can request public DNS-validated certificates for `yepengfan.com` and `*.yepengfan.com` in the target region and manage certificates tagged `infra-foundation:stack=InfraFoundation`. The deployment follow-up must add that tag to the foundation certificate before the first plan. Parameter Store permissions target only `/foundation/hosted-zone-id`, `/foundation/hosted-zone-name`, and `/foundation/wildcard-cert-arn`.
+CloudFormation can manage the apex MX and SPF, the DMARC TXT, and the apex ACM validation CNAME in the existing hosted zone. It can request public DNS-validated certificates for `yepengfan.com` and `*.yepengfan.com` in the target region and manage certificates tagged `infra-foundation:stack=InfraFoundation`. Parameter Store permissions target only `/foundation/hosted-zone-id`, `/foundation/hosted-zone-name`, and `/foundation/wildcard-cert-arn`.
 
 ## One-time AWS setup
 
@@ -91,8 +91,16 @@ In **Settings > Environments**, create the following environments. Use **Selecte
 | `production-plan` | None |
 | `production` | `yepengfan` |
 
-Disable administrator bypass on `production`. Leave **Prevent self-review** unchecked if `yepengfan` is the sole reviewer and can trigger deployments.
+Set `yepengfan` as the sole reviewer and disable administrator bypass on `production`. Leave **Prevent self-review** unchecked if `yepengfan` can trigger deployments.
 
 In **Settings > Secrets and variables > Actions > Secrets**, set the repository secrets `AWS_ACCOUNT_ID` to the account ID retrieved via SSO and `AWS_REGION` to `ap-southeast-2`.
 
 Use GitHub's default immutable OIDC subject format with the prefix in `config/github.json`. The two expected suffixes are `:environment:production-plan` and `:environment:production`. See the [GitHub OIDC subject reference](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+
+## Review and approve a deployment
+
+1. Open **Actions > plan and apply** after `validate` succeeds on a push to `main`. The workflow checks both environments and the current revision before signing in to AWS. Plan stops if it cannot assume the plan role or if the deployed IAM trust stack differs from the source.
+2. Review the plan in the run summary. It lists the change set name, resource actions, and manifest digest. Use the name to inspect the change set in the CloudFormation console. If the plan has no changes, the run ends without requesting approval.
+3. For the first `CREATE`, complete the manual DNS and ACM cutover in the repository README immediately before approval. In GitHub Actions, select **Review deployments**, choose `production`, and approve. Apply rechecks `main` and verifies the manifest and native CloudFormation template before executing the reviewed change set.
+
+The manifest is retained for seven days. If the revision is stale or the manifest has expired, validate the current `main` revision again to generate a fresh plan.

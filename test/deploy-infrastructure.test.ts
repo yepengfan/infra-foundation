@@ -1,0 +1,317 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+const root = path.resolve(import.meta.dirname, '..');
+const source = 'a'.repeat(40);
+const account = '111122223333';
+const region = 'ap-southeast-2';
+const zone = 'Z0123456789ABCDEFGH';
+const stack = 'InfraFoundation';
+const trustStack = 'InfraFoundationGitHubTrust';
+const template = { Resources: { Mail: { Type: 'AWS::Route53::RecordSet', Properties: { HostedZoneId: zone } } } };
+const trustTemplate = { Outputs: { HostedZoneId: { Value: zone } } };
+
+const arn = (operation: string) =>
+  `arn:aws:cloudformation:${region}:${account}:changeSet/infra-foundation-${operation}-456-1/test-id`;
+const change = { Action: 'Modify', LogicalResourceId: 'Mail', ResourceType: 'AWS::Route53::RecordSet', Replacement: 'False' };
+
+const cli = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const tool = path.basename(process.argv[1]);
+const args = process.argv.slice(2);
+const fixture = JSON.parse(fs.readFileSync('fixture.json', 'utf8'));
+const value = (flag) => args[args.indexOf(flag) + 1];
+const json = (value) => console.log(JSON.stringify(value));
+fs.appendFileSync('calls', JSON.stringify({ tool, args }) + '\\n');
+
+switch (tool) {
+  case 'npx':
+    fs.copyFileSync('trust-template.json', path.join(value('--output'), '${trustStack}.template.json'));
+    break;
+  case 'git':
+    console.log(fixture.head ?? process.env.SOURCE_SHA);
+    break;
+  case 'gh': {
+    const endpoint = args[1];
+    if (endpoint.endsWith('/git/ref/heads/main')) {
+      console.log(fixture.main ?? process.env.SOURCE_SHA);
+    } else if (fixture.missingEnvironment && endpoint.endsWith('/' + fixture.missingEnvironment)) {
+      process.exitCode = 1;
+    } else if (endpoint.includes('/deployment-branch-policies?')) {
+      json({
+        total_count: 1,
+        branch_policies: [{ name: fixture.policyName ?? 'main', type: 'branch' }],
+      });
+    } else {
+      json({
+        can_admins_bypass: fixture.adminBypass ?? false,
+        deployment_branch_policy: { custom_branch_policies: true },
+        protection_rules: [{ type: 'required_reviewers', reviewers:
+          (fixture.reviewers ?? ['yepengfan']).map((login) => ({ type: 'User', reviewer: { login } }))
+        }],
+      });
+    }
+    break;
+  }
+  case 'aws':
+    switch (args[1]) {
+      case 'describe-stacks':
+        if (value('--stack-name') === '${trustStack}') {
+          console.log(fixture.zone ?? '${zone}');
+        } else if (args.includes('--query')) {
+          console.log(fixture.protected ?? 'True');
+        } else if (fixture.stackStatus === 'ABSENT') {
+          console.error('(ValidationError): Stack with id ${stack} does not exist');
+          process.exitCode = 1;
+        } else {
+          json({ Stacks: [{ StackStatus: fixture.stackStatus ?? 'UPDATE_COMPLETE' }] });
+        }
+        break;
+      case 'create-change-set':
+        console.log('arn:aws:cloudformation:${region}:${account}:changeSet/' + value('--change-set-name') + '/test-id');
+        break;
+      case 'describe-change-set': {
+        const operation = fixture.stackStatus === 'ABSENT' ? 'create' : 'update';
+        json({
+          Status: 'CREATE_COMPLETE',
+          ExecutionStatus: 'AVAILABLE',
+          Description: 'repo=123 sha=${source} run=456 operation=' + operation,
+          StackId: 'arn:aws:cloudformation:${region}:${account}:stack/${stack}/test-id',
+          ChangeSetId: value('--change-set-name'),
+          Changes: [{ ResourceChange: { ...${JSON.stringify(change)}, Action: operation === 'create' ? 'Add' : 'Modify' } }],
+          ...fixture.changeSet,
+        });
+        break;
+      }
+      case 'get-template': {
+        const native = value('--stack-name') === '${trustStack}'
+          ? (fixture.trustTemplate ?? ${JSON.stringify(trustTemplate)})
+          : (fixture.nativeTemplate ?? ${JSON.stringify(template)});
+        json(JSON.stringify(native));
+        break;
+      }
+      case 'wait':
+        process.exitCode = (args[2] === 'change-set-create-complete' && fixture.waitFailed) ? 1 : 0;
+        break;
+      case 'update-termination-protection':
+        console.log(JSON.stringify({ StackId: 'arn:aws:cloudformation:${region}:${account}:stack/${stack}/test-id' }));
+        break;
+      case 'execute-change-set':
+        break;
+      default:
+        process.exitCode = 99;
+    }
+    break;
+}
+`;
+
+type Call = { tool: string; args: string[] };
+let workdir: string;
+
+beforeEach(() => {
+  workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundation-deploy-test-'));
+  fs.writeFileSync(path.join(workdir, 'fixture.json'), '{}');
+  fs.mkdirSync(path.join(workdir, 'cdk.out'));
+  fs.mkdirSync(path.join(workdir, 'config'));
+  fs.copyFileSync(path.join(root, 'config/foundation.json'), path.join(workdir, 'config/foundation.json'));
+  fs.writeFileSync(path.join(workdir, 'cdk.out', `${stack}.template.json`), JSON.stringify(template));
+  fs.writeFileSync(path.join(workdir, 'trust-template.json'), JSON.stringify(trustTemplate));
+  for (const command of ['aws', 'gh', 'git', 'npx']) {
+    fs.writeFileSync(path.join(workdir, command), cli, { mode: 0o700 });
+  }
+});
+
+afterEach(() => fs.rmSync(workdir, { recursive: true, force: true }));
+
+function configure(overrides: Record<string, unknown>) {
+  fs.writeFileSync(path.join(workdir, 'fixture.json'), JSON.stringify(overrides));
+}
+
+function calls() {
+  const log = path.join(workdir, 'calls');
+  return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Call) : [];
+}
+
+function run(script: string, args: string[] = [], overrides: Record<string, string> = {}) {
+  const result = spawnSync('bash', [path.join(root, 'bin', script), ...args], {
+    cwd: workdir,
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: {
+      PATH: `${workdir}:${process.env.PATH}`,
+      AWS_EC2_METADATA_DISABLED: 'true',
+      AWS_CONFIG_FILE: '/dev/null',
+      AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
+      AWS_ACCOUNT_ID: account,
+      AWS_REGION: region,
+      EXECUTION_ROLE: `arn:aws:iam::${account}:role/infra-foundation-execution`,
+      SOURCE_SHA: source,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'yepengfan/infra-foundation',
+      GITHUB_REPOSITORY_OWNER: 'yepengfan',
+      GITHUB_REPOSITORY_ID: '123',
+      GITHUB_RUN_ID: '456',
+      GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_OUTPUT: path.join(workdir, 'output'),
+      GITHUB_STEP_SUMMARY: path.join(workdir, 'summary'),
+      ...overrides,
+    },
+  });
+  expect(result.error).toBeUndefined();
+  return result;
+}
+
+const read = (name: string) => fs.readFileSync(path.join(workdir, name), 'utf8');
+const plan = () => run('plan-infrastructure.sh', ['plan.json']);
+const apply = (digest: string) => run('apply-infrastructure.sh', ['plan.json'], { PLAN_DIGEST: digest });
+
+function assertSafeOutput(content: string) {
+  expect(content).not.toContain(account);
+  expect(content).not.toContain(zone);
+}
+
+function planDigest() {
+  return createHash('sha256').update(read('plan.json')).digest('hex');
+}
+
+describe('deployment gate', { timeout: 20_000 }, () => {
+  it('accepts both main-only environments and the protected production reviewer', () => {
+    const result = run('check-deployment-gate.sh');
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls().some(({ tool }) => tool === 'aws')).toBe(false);
+  });
+
+  it.each([
+    { main: 'b'.repeat(40) },
+    { head: 'b'.repeat(40) },
+    { missingEnvironment: 'production-plan' },
+    { missingEnvironment: 'production' },
+    { policyName: '*' },
+    { reviewers: ['yepengfan', 'another-reviewer'] },
+    { adminBypass: true },
+  ])('rejects unsafe deployment settings before contacting AWS (%o)', (fixture) => {
+    configure(fixture);
+    expect(run('check-deployment-gate.sh').status).not.toBe(0);
+    expect(calls().some(({ tool }) => tool === 'aws')).toBe(false);
+  });
+});
+
+describe('IAM foundation prerequisites', { timeout: 30_000 }, () => {
+  it('resolves context through the trust stack and compares the deployed IAM template', () => {
+    const result = run('resolve-hosted-zone-context.sh');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(`::add-mask::${zone}`);
+    expect(JSON.parse(read('cdk.context.json'))).toEqual({
+      [`hosted-zone:account=${account}:domainName=yepengfan.com:region=${region}`]:
+        { Id: `/hostedzone/${zone}`, Name: 'yepengfan.com.' },
+    });
+    expect(run('check-foundation.sh').status).toBe(0);
+
+    configure({ trustTemplate: { Resources: {} } });
+    const mismatch = run('check-foundation.sh');
+    expect(mismatch.status).not.toBe(0);
+    expect(mismatch.stderr).toContain('Apply the IAM foundation');
+    assertSafeOutput(mismatch.stderr);
+  });
+
+  it('fails on missing hosted-zone output without printing the AWS response', () => {
+    configure({ zone: 'None' });
+    const result = run('resolve-hosted-zone-context.sh');
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('HostedZoneId output');
+    expect(fs.existsSync(path.join(workdir, 'cdk.context.json'))).toBe(false);
+  });
+});
+
+describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
+  it.each([
+    ['create', 'ABSENT', 'Add'],
+    ['update', 'UPDATE_COMPLETE', 'Modify'],
+  ])('plans %s and executes only the approved ARN', (operation, stackStatus, action) => {
+    configure({ stackStatus });
+    const planned = plan();
+    expect(planned.status, planned.stderr).toBe(0);
+    expect(read('output')).toContain(`plan_digest=${planDigest()}`);
+    expect(read('output')).toContain('has_changes=true');
+    expect(read('summary')).toContain(`| ${action} | Mail | AWS::Route53::RecordSet | False |`);
+    expect(calls().map(({ args }) => args[1])).not.toContain('execute-change-set');
+    assertSafeOutput(read('summary') + read('plan.json') + planned.stdout + planned.stderr);
+
+    const applied = apply(planDigest());
+    expect(applied.status, applied.stderr).toBe(0);
+    expect(calls().filter(({ args }) => args[1] === 'execute-change-set')).toEqual([
+      { tool: 'aws', args: ['cloudformation', 'execute-change-set', '--change-set-name', arn(operation)] },
+    ]);
+    expect(calls().some(({ args }) => args.includes(`stack-${operation}-complete`))).toBe(true);
+    expect(read('summary')).toContain('termination protection enabled');
+    assertSafeOutput(applied.stdout + applied.stderr);
+  });
+
+  it('reports no changes and produces no approval artifact for an empty update', () => {
+    configure({
+      waitFailed: true,
+      changeSet: { Status: 'FAILED', StatusReason: "The submitted information didn't contain changes." },
+    });
+    expect(plan().status).toBe(0);
+    expect(read('output')).toBe('has_changes=false\n');
+    expect(fs.existsSync(path.join(workdir, 'plan.json'))).toBe(false);
+  });
+
+  it('rejects a stale revision before creating the change set', () => {
+    configure({ main: 'b'.repeat(40) });
+    const result = plan();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('current main revision');
+    expect(calls().map(({ args }) => args[1])).not.toContain('create-change-set');
+  });
+
+  it.each([
+    { ...change, Action: 'Remove' },
+    { ...change, Replacement: 'Conditional' },
+    { ...change, ResourceType: 'AWS::IAM::Role' },
+  ])('refuses to publish a plan with an unsafe change (%o)', (resourceChange) => {
+    configure({ changeSet: { Changes: [{ ResourceChange: resourceChange }] } });
+    expect(plan().status).not.toBe(0);
+    expect(fs.existsSync(path.join(workdir, 'plan.json'))).toBe(false);
+  });
+
+  it('rejects a tampered artifact before AWS calls', () => {
+    expect(plan().status).toBe(0);
+    const approved = planDigest();
+    fs.appendFileSync(path.join(workdir, 'plan.json'), ' ');
+    const originalCalls = calls();
+    const result = apply(approved);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('plan digest mismatch');
+    expect(calls()).toEqual(originalCalls);
+  });
+
+  it.each([
+    [{ main: 'b'.repeat(40) }, 'current main revision'],
+    [{ nativeTemplate: { Resources: {} } }, 'CloudFormation template differs'],
+    [{ changeSet: { ExecutionStatus: 'OBSOLETE' } }, 'no longer available'],
+    [{ changeSet: { Description: 'unbound change set' } }, 'no longer available'],
+  ])('rejects an invalid approved change set without executing (%o)', (fixture, message) => {
+    expect(plan().status).toBe(0);
+    configure(fixture);
+    const result = apply(planDigest());
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(message);
+    expect(calls().map(({ args }) => args[1])).not.toContain('execute-change-set');
+  });
+
+  it('rejects a plan whose locally synthesized template changed before contacting AWS', () => {
+    expect(plan().status).toBe(0);
+    fs.writeFileSync(path.join(workdir, 'cdk.out', `${stack}.template.json`), '{"Resources":{}}');
+    const originalCalls = calls();
+    const result = apply(planDigest());
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Synthesized template differs');
+    expect(calls()).toEqual(originalCalls);
+  });
+});

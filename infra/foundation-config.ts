@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 export const FOUNDATION_STACK_NAME = 'InfraFoundation';
+export const FOUNDATION_CERTIFICATE_TAG = 'infra-foundation:stack';
 
 export const FOUNDATION_SSM_PARAMETERS = {
   hostedZoneId: '/foundation/hosted-zone-id',

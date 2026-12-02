@@ -1,9 +1,9 @@
-import { DefaultStackSynthesizer, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
+import { DefaultStackSynthesizer, RemovalPolicy, Stack, Tags, type StackProps } from 'aws-cdk-lib';
 import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import type { Construct } from 'constructs';
-import { FOUNDATION_SSM_PARAMETERS, type FoundationConfig } from './foundation-config.js';
+import { FOUNDATION_CERTIFICATE_TAG, FOUNDATION_SSM_PARAMETERS, FOUNDATION_STACK_NAME, type FoundationConfig } from './foundation-config.js';
 
 export interface InfraFoundationStackProps {
   env: NonNullable<StackProps['env']>;
@@ -88,6 +88,7 @@ export class InfraFoundationStack extends Stack {
       validation: acm.CertificateValidation.fromDns(hostedZone),
     });
     certificate.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    Tags.of(certificate).add(FOUNDATION_CERTIFICATE_TAG, FOUNDATION_STACK_NAME);
 
     createFoundationParameters(this, hostedZone.hostedZoneId, config.domainName, certificate.certificateArn);
   }

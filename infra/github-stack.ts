@@ -3,11 +3,10 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import type { Construct } from 'constructs';
 import type { TargetEnvironment } from './environment.js';
-import { FOUNDATION_SSM_PARAMETERS, FOUNDATION_STACK_NAME, type FoundationConfig } from './foundation-config.js';
+import { FOUNDATION_CERTIFICATE_TAG, FOUNDATION_SSM_PARAMETERS, FOUNDATION_STACK_NAME, type FoundationConfig } from './foundation-config.js';
 import type { GitHubConfig } from './github-config.js';
 
 export const GITHUB_TRUST_STACK_NAME = 'InfraFoundationGitHubTrust';
-export const FOUNDATION_CERTIFICATE_TAG = 'infra-foundation:stack';
 
 const GITHUB_OIDC_HOST = 'token.actions.githubusercontent.com';
 const CLOUDFORMATION_SERVICE = 'cloudformation.amazonaws.com';

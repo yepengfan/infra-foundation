@@ -3,6 +3,7 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
 import { hostedZoneContextKey } from '../infra/environment.js';
 import {
+  FOUNDATION_CERTIFICATE_TAG,
   FOUNDATION_SSM_PARAMETERS,
   FOUNDATION_STACK_NAME,
   foundationConfigSchema,
@@ -103,6 +104,7 @@ describe('InfraFoundationStack', () => {
       Properties: {
         DomainName: 'yepengfan.com',
         SubjectAlternativeNames: ['*.yepengfan.com'],
+        Tags: Match.arrayWith([{ Key: FOUNDATION_CERTIFICATE_TAG, Value: FOUNDATION_STACK_NAME }]),
         ValidationMethod: 'DNS',
         DomainValidationOptions: Match.arrayWith([
           Match.objectLike({
