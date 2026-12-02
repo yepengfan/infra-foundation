@@ -1,0 +1,16 @@
+{
+  "domainName": "yepengfan.com",
+  "mxRecords": [
+    {
+      "priority": 10,
+      "hostName": "mx1.improvmx.com"
+    },
+    {
+      "priority": 20,
+      "hostName": "mx2.improvmx.com"
+    }
+  ],
+  "spfRecord": "v=spf1 include:spf.improvmx.com include:_spf.google.com ~all",
+  "dmarcRecordName": "_dmarc",
+  "dmarcRecord": "v=DMARC1; p=none"
+}

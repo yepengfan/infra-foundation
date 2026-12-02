@@ -1,0 +1,94 @@
+import { DefaultStackSynthesizer, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
+import * as acm from 'aws-cdk-lib/aws-certificatemanager';
+import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as ssm from 'aws-cdk-lib/aws-ssm';
+import type { Construct } from 'constructs';
+import { FOUNDATION_SSM_PARAMETERS, type FoundationConfig } from './foundation-config.js';
+
+export interface InfraFoundationStackProps {
+  env: NonNullable<StackProps['env']>;
+  config: FoundationConfig;
+}
+
+function createRetainedMailRecords(scope: Construct, zone: route53.IHostedZone, config: FoundationConfig): void {
+  const records = [
+    new route53.MxRecord(scope, 'MailMxRecord', {
+      zone,
+      values: config.mxRecords.map(({ priority, hostName }) => ({ priority, hostName })),
+    }),
+    new route53.TxtRecord(scope, 'MailSpfRecord', {
+      zone,
+      values: [config.spfRecord],
+    }),
+    new route53.TxtRecord(scope, 'MailDmarcRecord', {
+      zone,
+      recordName: config.dmarcRecordName,
+      values: [config.dmarcRecord],
+    }),
+  ];
+
+  for (const record of records) {
+    record.applyRemovalPolicy(RemovalPolicy.RETAIN);
+  }
+}
+
+function createFoundationParameters(
+  scope: Construct,
+  hostedZoneId: string,
+  domainName: string,
+  certificateArn: string,
+): void {
+  new ssm.StringParameter(scope, 'HostedZoneIdParameter', {
+    parameterName: FOUNDATION_SSM_PARAMETERS.hostedZoneId,
+    stringValue: hostedZoneId,
+    description: `Route 53 hosted zone ID for ${domainName}`,
+    tier: ssm.ParameterTier.STANDARD,
+  });
+
+  new ssm.StringParameter(scope, 'HostedZoneNameParameter', {
+    parameterName: FOUNDATION_SSM_PARAMETERS.hostedZoneName,
+    stringValue: domainName,
+    description: 'Primary Route 53 hosted zone domain name',
+    tier: ssm.ParameterTier.STANDARD,
+  });
+
+  new ssm.StringParameter(scope, 'WildcardCertArnParameter', {
+    parameterName: FOUNDATION_SSM_PARAMETERS.wildcardCertArn,
+    stringValue: certificateArn,
+    description: `ACM certificate ARN for ${domainName} and *.${domainName}`,
+    tier: ssm.ParameterTier.STANDARD,
+  });
+}
+
+/**
+ * Long-lived shared DNS, ACM certificate, and SSM foundation stack.
+ * Uses only native asset-free CloudFormation resources and retains DNS records
+ * and the certificate on deletion or replacement.
+ */
+export class InfraFoundationStack extends Stack {
+  constructor(scope: Construct, id: string, props: InfraFoundationStackProps) {
+    super(scope, id, {
+      env: props.env,
+      terminationProtection: true,
+      // Native CloudFormation receives this asset-free template directly without CDK bootstrap.
+      synthesizer: new DefaultStackSynthesizer({ generateBootstrapVersionRule: false }),
+      description: 'Shared DNS mail records, apex and wildcard ACM certificate, and SSM foundation parameters',
+    });
+
+    const { config } = props;
+    const hostedZone = route53.HostedZone.fromLookup(this, 'HostedZone', {
+      domainName: config.domainName,
+    });
+
+    createRetainedMailRecords(this, hostedZone, config);
+
+    const certificate = new acm.Certificate(this, 'WildcardCertificate', {
+      domainName: config.domainName,
+      subjectAlternativeNames: [`*.${config.domainName}`],
+      validation: acm.CertificateValidation.fromDns(hostedZone),
+    });
+    certificate.applyRemovalPolicy(RemovalPolicy.RETAIN);
+
+    createFoundationParameters(this, hostedZone.hostedZoneId, config.domainName, certificate.certificateArn);
+  }
+}
