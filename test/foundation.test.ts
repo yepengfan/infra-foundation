@@ -2,20 +2,20 @@ import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
 import {
-  FOUNDATION_SSM_PARAMETERS,
-  FOUNDATION_STACK_NAME,
   SYNTHETIC_ACCOUNT,
   SYNTHETIC_HOSTED_ZONE_ID,
   SYNTHETIC_REGION,
-  ensureOfflineHostedZoneContext,
-  foundationConfigSchema,
   hostedZoneContextKey,
+} from '../infra/environment.js';
+import {
+  FOUNDATION_SSM_PARAMETERS,
+  FOUNDATION_STACK_NAME,
+  foundationConfigSchema,
   loadFoundationConfig,
-  resolveEnvironment,
 } from '../infra/foundation-config.js';
 import { InfraFoundationStack } from '../infra/foundation-stack.js';
 
-const config = loadFoundationConfig();
+const config = loadFoundationConfig('config/foundation.json');
 
 function synthFoundation(account = SYNTHETIC_ACCOUNT, region = SYNTHETIC_REGION, zoneId = SYNTHETIC_HOSTED_ZONE_ID) {
   const app = new App({
@@ -30,14 +30,14 @@ function synthFoundation(account = SYNTHETIC_ACCOUNT, region = SYNTHETIC_REGION,
     env: { account, region },
     config,
   });
-  return { app, stack, template: Template.fromStack(stack) };
+  return { stack, template: Template.fromStack(stack) };
 }
 
 describe('InfraFoundationStack', () => {
-  it('enables terminationProtection and stays asset-free without CDK bootstrap rules', () => {
+  it('enables terminationProtection, stays asset-free without CDK bootstrap rules, and creates no hosted zone', () => {
     const { stack, template } = synthFoundation();
     expect(stack.terminationProtection).toBe(true);
-    expect(stack.hostedZoneId).toBe(SYNTHETIC_HOSTED_ZONE_ID);
+    template.resourceCountIs('AWS::Route53::HostedZone', 0);
 
     const json = template.toJSON() as {
       Parameters?: Record<string, unknown>;
@@ -55,11 +55,6 @@ describe('InfraFoundationStack', () => {
       'AWS::SSM::Parameter',
       'AWS::SSM::Parameter',
     ]);
-  });
-
-  it('uses HostedZone.fromLookup and never creates a hosted zone resource', () => {
-    const { template } = synthFoundation();
-    template.resourceCountIs('AWS::Route53::HostedZone', 0);
   });
 
   it('creates MX, SPF, and DMARC records with RemovalPolicy.RETAIN', () => {
@@ -157,7 +152,7 @@ describe('InfraFoundationStack', () => {
   });
 });
 
-describe('foundation configuration and environment resolution', () => {
+describe('foundation configuration schema', () => {
   it('validates config/foundation.json and rejects malformed values', () => {
     expect(foundationConfigSchema.parse(config)).toEqual(config);
     expect(() => foundationConfigSchema.parse({ ...config, domainName: 'Yepengfan.com.' })).toThrow();
@@ -165,109 +160,5 @@ describe('foundation configuration and environment resolution', () => {
     expect(() => foundationConfigSchema.parse({ ...config, dmarcRecordName: 'dmarc' })).toThrow();
     expect(() => foundationConfigSchema.parse({ ...config, mxRecords: [] })).toThrow();
     expect(() => foundationConfigSchema.parse({ ...config, extra: true })).toThrow();
-  });
-
-  it('uses synthetic offline defaults only when no real AWS account is supplied', () => {
-    const offlineApp = new App();
-    const offline = resolveEnvironment(offlineApp, {});
-    expect(offline).toEqual({
-      account: SYNTHETIC_ACCOUNT,
-      region: SYNTHETIC_REGION,
-      synthetic: true,
-    });
-    ensureOfflineHostedZoneContext(offlineApp, offline, config.domainName);
-    expect(
-      offlineApp.node.tryGetContext(hostedZoneContextKey(SYNTHETIC_ACCOUNT, SYNTHETIC_REGION, config.domainName)),
-    ).toEqual({
-      Id: `/hostedzone/${SYNTHETIC_HOSTED_ZONE_ID}`,
-      Name: `${config.domainName}.`,
-    });
-  });
-
-  it('requires region and refuses synthetic hosted zone injection for a target AWS account', () => {
-    expect(() => resolveEnvironment(new App(), { AWS_ACCOUNT_ID: '111122223333' })).toThrow(/AWS_REGION/u);
-
-    const targetApp = new App();
-    const target = resolveEnvironment(targetApp, {
-      AWS_ACCOUNT_ID: '111122223333',
-      AWS_REGION: 'ap-southeast-2',
-    });
-    expect(target).toEqual({
-      account: '111122223333',
-      region: 'ap-southeast-2',
-      synthetic: false,
-    });
-    ensureOfflineHostedZoneContext(targetApp, target, config.domainName);
-    expect(
-      targetApp.node.tryGetContext(hostedZoneContextKey('111122223333', 'ap-southeast-2', config.domainName)),
-    ).toBeUndefined();
-  });
-
-  it('prefers CDK context account and region over environment variables', () => {
-    const app = new App({ context: { account: '222233334444', region: 'us-east-1' } });
-    const resolved = resolveEnvironment(app, { AWS_ACCOUNT_ID: '111122223333', AWS_REGION: 'ap-southeast-2' });
-    expect(resolved).toEqual({
-      account: '222233334444',
-      region: 'us-east-1',
-      synthetic: false,
-    });
-  });
-
-  it('fails closed when AWS_ACCOUNT_ID or AWS_REGION is set to empty or whitespace (including alongside CDK_DEFAULT_*)', () => {
-    expect(() =>
-      resolveEnvironment(new App(), {
-        AWS_ACCOUNT_ID: '',
-        CDK_DEFAULT_ACCOUNT: '111122223333',
-        CDK_DEFAULT_REGION: 'ap-southeast-2',
-      }),
-    ).toThrow(/AWS_ACCOUNT_ID/u);
-
-    expect(() =>
-      resolveEnvironment(new App(), {
-        AWS_ACCOUNT_ID: '   ',
-      }),
-    ).toThrow(/AWS_ACCOUNT_ID/u);
-
-    expect(() =>
-      resolveEnvironment(new App(), {
-        AWS_ACCOUNT_ID: '111122223333',
-        AWS_REGION: '',
-        CDK_DEFAULT_REGION: 'ap-southeast-2',
-      }),
-    ).toThrow(/AWS_REGION/u);
-
-    expect(() =>
-      resolveEnvironment(new App(), {
-        AWS_REGION: '  ',
-      }),
-    ).toThrow(/AWS_REGION/u);
-  });
-
-  it('fails closed when CDK context account or region is empty or when AWS credentials exist without an account', () => {
-    expect(() => resolveEnvironment(new App({ context: { account: '' } }), {})).toThrow(/account/u);
-    expect(() => resolveEnvironment(new App({ context: { region: '  ' } }), {})).toThrow(/region/u);
-    expect(() =>
-      resolveEnvironment(new App(), {
-        AWS_ACCESS_KEY_ID: 'ASIAEXAMPLE000000000',
-        AWS_REGION: 'ap-southeast-2',
-      }),
-    ).toThrow(/credentials/u);
-    expect(() =>
-      resolveEnvironment(new App(), {
-        AWS_WEB_IDENTITY_TOKEN_FILE: '/tmp/token',
-      }),
-    ).toThrow(/credentials/u);
-  });
-
-  it('uses CDK_DEFAULT_ACCOUNT and CDK_DEFAULT_REGION when AWS_ACCOUNT_ID and AWS_REGION are unset', () => {
-    const resolved = resolveEnvironment(new App(), {
-      CDK_DEFAULT_ACCOUNT: '111122223333',
-      CDK_DEFAULT_REGION: 'ap-southeast-2',
-    });
-    expect(resolved).toEqual({
-      account: '111122223333',
-      region: 'ap-southeast-2',
-      synthetic: false,
-    });
   });
 });

@@ -10,15 +10,62 @@ export interface InfraFoundationStackProps {
   config: FoundationConfig;
 }
 
+function createRetainedMailRecords(scope: Construct, zone: route53.IHostedZone, config: FoundationConfig): void {
+  const records = [
+    new route53.MxRecord(scope, 'MailMxRecord', {
+      zone,
+      values: config.mxRecords.map(({ priority, hostName }) => ({ priority, hostName })),
+    }),
+    new route53.TxtRecord(scope, 'MailSpfRecord', {
+      zone,
+      values: [config.spfRecord],
+    }),
+    new route53.TxtRecord(scope, 'MailDmarcRecord', {
+      zone,
+      recordName: config.dmarcRecordName,
+      values: [config.dmarcRecord],
+    }),
+  ];
+
+  for (const record of records) {
+    record.applyRemovalPolicy(RemovalPolicy.RETAIN);
+  }
+}
+
+function createFoundationParameters(
+  scope: Construct,
+  hostedZoneId: string,
+  domainName: string,
+  certificateArn: string,
+): void {
+  new ssm.StringParameter(scope, 'HostedZoneIdParameter', {
+    parameterName: FOUNDATION_SSM_PARAMETERS.hostedZoneId,
+    stringValue: hostedZoneId,
+    description: `Route 53 hosted zone ID for ${domainName}`,
+    tier: ssm.ParameterTier.STANDARD,
+  });
+
+  new ssm.StringParameter(scope, 'HostedZoneNameParameter', {
+    parameterName: FOUNDATION_SSM_PARAMETERS.hostedZoneName,
+    stringValue: domainName,
+    description: 'Primary Route 53 hosted zone domain name',
+    tier: ssm.ParameterTier.STANDARD,
+  });
+
+  new ssm.StringParameter(scope, 'WildcardCertArnParameter', {
+    parameterName: FOUNDATION_SSM_PARAMETERS.wildcardCertArn,
+    stringValue: certificateArn,
+    description: `ACM certificate ARN for ${domainName} and *.${domainName}`,
+    tier: ssm.ParameterTier.STANDARD,
+  });
+}
+
 /**
  * Long-lived shared DNS, ACM certificate, and SSM foundation stack.
  * Uses only native asset-free CloudFormation resources and retains DNS records
  * and the certificate on deletion or replacement.
  */
 export class InfraFoundationStack extends Stack {
-  public readonly hostedZoneId: string;
-  public readonly certificateArn: string;
-
   constructor(scope: Construct, id: string, props: InfraFoundationStackProps) {
     super(scope, id, {
       env: props.env,
@@ -29,30 +76,11 @@ export class InfraFoundationStack extends Stack {
     });
 
     const { config } = props;
-
     const hostedZone = route53.HostedZone.fromLookup(this, 'HostedZone', {
       domainName: config.domainName,
     });
-    this.hostedZoneId = hostedZone.hostedZoneId;
 
-    const mxRecord = new route53.MxRecord(this, 'MailMxRecord', {
-      zone: hostedZone,
-      values: config.mxRecords.map(({ priority, hostName }) => ({ priority, hostName })),
-    });
-    mxRecord.applyRemovalPolicy(RemovalPolicy.RETAIN);
-
-    const spfRecord = new route53.TxtRecord(this, 'MailSpfRecord', {
-      zone: hostedZone,
-      values: [config.spfRecord],
-    });
-    spfRecord.applyRemovalPolicy(RemovalPolicy.RETAIN);
-
-    const dmarcRecord = new route53.TxtRecord(this, 'MailDmarcRecord', {
-      zone: hostedZone,
-      recordName: config.dmarcRecordName,
-      values: [config.dmarcRecord],
-    });
-    dmarcRecord.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    createRetainedMailRecords(this, hostedZone, config);
 
     const certificate = new acm.Certificate(this, 'WildcardCertificate', {
       domainName: config.domainName,
@@ -60,27 +88,7 @@ export class InfraFoundationStack extends Stack {
       validation: acm.CertificateValidation.fromDns(hostedZone),
     });
     certificate.applyRemovalPolicy(RemovalPolicy.RETAIN);
-    this.certificateArn = certificate.certificateArn;
 
-    new ssm.StringParameter(this, 'HostedZoneIdParameter', {
-      parameterName: FOUNDATION_SSM_PARAMETERS.hostedZoneId,
-      stringValue: hostedZone.hostedZoneId,
-      description: `Route 53 hosted zone ID for ${config.domainName}`,
-      tier: ssm.ParameterTier.STANDARD,
-    });
-
-    new ssm.StringParameter(this, 'HostedZoneNameParameter', {
-      parameterName: FOUNDATION_SSM_PARAMETERS.hostedZoneName,
-      stringValue: config.domainName,
-      description: 'Primary Route 53 hosted zone domain name',
-      tier: ssm.ParameterTier.STANDARD,
-    });
-
-    new ssm.StringParameter(this, 'WildcardCertArnParameter', {
-      parameterName: FOUNDATION_SSM_PARAMETERS.wildcardCertArn,
-      stringValue: certificate.certificateArn,
-      description: `ACM certificate ARN for ${config.domainName} and *.${config.domainName}`,
-      tier: ssm.ParameterTier.STANDARD,
-    });
+    createFoundationParameters(this, hostedZone.hostedZoneId, config.domainName, certificate.certificateArn);
   }
 }
