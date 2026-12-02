@@ -5,11 +5,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { hostedZoneContextKey } from '../infra/environment.js';
 import { FOUNDATION_STACK_NAME, loadFoundationConfig } from '../infra/foundation-config.js';
+import { GITHUB_TRUST_STACK_NAME } from '../infra/github-stack.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const CDK_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'cdk');
 const TSX_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
-const APP_ENTRYPOINT = path.join(REPO_ROOT, 'bin', 'infrastructure.ts');
 
 const TEST_ACCOUNT = '111122223333';
 const TEST_REGION = 'ap-southeast-2';
@@ -42,11 +42,12 @@ function makeOfflineAwsEnv(overrides: Record<string, string> = {}): NodeJS.Proce
   };
 }
 
-function writeCdkProject(workDir: string, includeHostedZoneContext: boolean) {
+function writeCdkProject(workDir: string, entrypoint: string, includeHostedZoneContext: boolean) {
   const cdkConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'cdk.json'), 'utf8')) as Record<string, unknown>;
+  const appPath = path.join(REPO_ROOT, 'bin', entrypoint);
   fs.writeFileSync(
     path.join(workDir, 'cdk.json'),
-    JSON.stringify({ ...cdkConfig, app: `${JSON.stringify(TSX_BIN)} ${JSON.stringify(APP_ENTRYPOINT)}` }),
+    JSON.stringify({ ...cdkConfig, app: `${JSON.stringify(TSX_BIN)} ${JSON.stringify(appPath)}` }),
   );
   if (includeHostedZoneContext) {
     fs.writeFileSync(
@@ -61,12 +62,15 @@ function writeCdkProject(workDir: string, includeHostedZoneContext: boolean) {
   }
 }
 
-describe('CDK entrypoint', { timeout: 60_000 }, () => {
-  it('synthesizes InfraFoundation offline when explicit test fixtures are supplied via cdk.context.json', () => {
+describe.each([
+  { entrypoint: 'infrastructure.ts', stackName: FOUNDATION_STACK_NAME, resourceCount: 7 },
+  { entrypoint: 'github.ts', stackName: GITHUB_TRUST_STACK_NAME, resourceCount: 3 },
+])('CDK entrypoint $entrypoint', { timeout: 60_000 }, ({ entrypoint, stackName, resourceCount }) => {
+  it('synthesizes the stack offline with explicit account, region, and zone context', () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-synth-'));
     const outDir = path.join(workDir, 'cdk.out');
     try {
-      writeCdkProject(workDir, true);
+      writeCdkProject(workDir, entrypoint, true);
       const result = spawnSync(
         CDK_BIN,
         [
@@ -87,13 +91,15 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
       const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8')) as {
         artifacts: Record<string, { type: string; properties?: { terminationProtection?: boolean } }>;
       };
-      expect(manifest.artifacts[FOUNDATION_STACK_NAME]?.type).toBe('aws:cloudformation:stack');
-      expect(manifest.artifacts[FOUNDATION_STACK_NAME]?.properties?.terminationProtection).toBe(true);
+      const stacks = Object.entries(manifest.artifacts).filter(([, artifact]) => artifact.type === 'aws:cloudformation:stack');
+      expect(stacks.map(([name]) => name)).toEqual([stackName]);
+      expect(manifest.artifacts[stackName]?.properties?.terminationProtection).toBe(true);
 
       const template = JSON.parse(
-        fs.readFileSync(path.join(outDir, `${FOUNDATION_STACK_NAME}.template.json`), 'utf8'),
+        fs.readFileSync(path.join(outDir, `${stackName}.template.json`), 'utf8'),
       ) as { Resources: Record<string, { Type: string }> };
-      expect(Object.keys(template.Resources)).toHaveLength(7);
+      expect(Object.keys(template.Resources)).toHaveLength(resourceCount);
+      expect(fs.statSync(path.join(outDir, `${stackName}.template.json`)).size).toBeLessThan(51_200);
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });
     }
@@ -105,8 +111,8 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
       'empty AWS_ACCOUNT_ID alongside CDK_DEFAULT_ACCOUNT',
       {
         AWS_ACCOUNT_ID: '',
+        AWS_REGION: TEST_REGION,
         CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
-        CDK_DEFAULT_REGION: TEST_REGION,
       },
       true,
       /AWS_ACCOUNT_ID is set but empty/u,
@@ -123,7 +129,7 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
   ])('fails closed during synth on %s', (_label, envOverrides, includeHostedZoneContext, expectedError) => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-fail-'));
     try {
-      writeCdkProject(workDir, includeHostedZoneContext);
+      writeCdkProject(workDir, entrypoint, includeHostedZoneContext);
       const result = spawnSync(
         CDK_BIN,
         ['synth', '--no-lookups', '--quiet', '--output', path.join(workDir, 'cdk.out')],
@@ -136,3 +142,19 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
     }
   });
 });
+
+it('requires an explicit region for GitHub trust even when CDK supplies a default', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-github-fail-'));
+  try {
+    writeCdkProject(workDir, 'github.ts', true);
+    const result = spawnSync(CDK_BIN, ['synth', '--no-lookups', '--quiet'], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: makeOfflineAwsEnv({ AWS_ACCOUNT_ID: TEST_ACCOUNT }),
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Set AWS_REGION/u);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}, 60_000);

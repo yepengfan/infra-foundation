@@ -1,0 +1,180 @@
+name: plan and apply
+
+on:
+  workflow_run:
+    workflows: [validate]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-foundation-production
+  cancel-in-progress: false
+
+env:
+  SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+  AWS_PAGER: ''
+
+jobs:
+  preflight:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.id == github.repository_id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the source and deployment environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bin/check-deployment-gate.sh
+
+  plan:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production-plan
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      has_changes: ${{ steps.plan.outputs.has_changes }}
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - name: Verify the source and deployment environments before AWS sign-in
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bin/check-deployment-gate.sh
+      - name: Read plan session settings
+        id: settings
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+        run: node_modules/.bin/tsx bin/github-session-settings.ts plan >> "$GITHUB_OUTPUT"
+      - name: Sign in to the AWS plan role
+        id: sign_in
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ steps.settings.outputs.role_arn }}
+          role-session-name: infra-foundation-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: ${{ secrets.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          unset-current-credentials: true
+          disable-retry: true
+      - name: Require the AWS plan role
+        if: steps.sign_in.outcome == 'failure'
+        run: |
+          echo 'Apply the InfraFoundationGitHubTrust stack and verify its GitHub OIDC settings (docs/github-actions.md).' >&2
+          exit 1
+      - name: Synthesize and verify the IAM foundation
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          bash bin/resolve-hosted-zone-context.sh
+          bash bin/check-foundation.sh
+      - name: Synthesize InfraFoundation privately
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          if ! npm run synth -- --quiet > /dev/null 2>&1; then
+            echo 'InfraFoundation synthesis failed. Check the deployment settings and hosted zone context.' >&2
+            exit 1
+          fi
+      - name: Create the change set and write the review summary
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          EXECUTION_ROLE: ${{ steps.settings.outputs.execution_role }}
+        run: bash bin/plan-infrastructure.sh "$RUNNER_TEMP/public-plan.json"
+      - name: Attach the public plan manifest
+        if: steps.plan.outputs.has_changes == 'true'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: infra-foundation-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.has_changes == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - name: Verify the source and deployment environments after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bin/check-deployment-gate.sh
+      - name: Download the manifest from this run's plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact_id }}
+          path: ${{ runner.temp }}/reviewed-plan
+      - name: Read apply session settings
+        id: settings
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+        run: node_modules/.bin/tsx bin/github-session-settings.ts apply >> "$GITHUB_OUTPUT"
+      - name: Sign in to the AWS apply role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ steps.settings.outputs.role_arn }}
+          role-session-name: infra-foundation-apply-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: ${{ secrets.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          unset-current-credentials: true
+          disable-retry: true
+      - name: Synthesize InfraFoundation privately
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          bash bin/resolve-hosted-zone-context.sh
+          if ! npm run synth -- --quiet > /dev/null 2>&1; then
+            echo 'InfraFoundation synthesis failed. Check the deployment settings and hosted zone context.' >&2
+            exit 1
+          fi
+      - name: Execute the exact reviewed change set
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          PLAN_DIGEST: ${{ needs.plan.outputs.plan_digest }}
+        run: bash bin/apply-infrastructure.sh "$RUNNER_TEMP/reviewed-plan/public-plan.json"

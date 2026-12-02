@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=bin/deployment-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/deployment-common.sh"
+
+manifest=${1:?Provide the reviewed plan manifest path}
+[[ "$(sha256 "$manifest")" == "$PLAN_DIGEST" ]] || fail 'Reviewed plan digest mismatch.'
+jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY_ID" --arg run "$GITHUB_RUN_ID" '
+  .schemaVersion == 1 and .sourceSha == $sha and .repositoryId == $repo and .runId == $run and
+  (.operation == "create" or .operation == "update") and
+  (.changeSet | test("^infra-foundation-(create|update)-[0-9]+-[0-9]+/[a-zA-Z0-9-]+$")) and
+  (.templateDigest | test("^[a-f0-9]{64}$"))
+' "$manifest" > /dev/null || fail 'Reviewed plan does not match this deployment run.'
+
+operation=$(jq -r '.operation' "$manifest")
+change_set=$(jq -r '.changeSet' "$manifest")
+[[ "$change_set" == "infra-foundation-$operation-$GITHUB_RUN_ID-"* ]] ||
+  fail 'Reviewed change set does not match this operation or run.'
+local_digest=$(template_digest)
+[[ "$local_digest" == "$(jq -r '.templateDigest' "$manifest")" ]] ||
+  fail 'Synthesized template differs from the reviewed plan.'
+
+arn="arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:changeSet/$change_set"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+if ! aws cloudformation describe-change-set --change-set-name "$arn" > "$scratch/change-set.json" 2>/dev/null ||
+  ! change_set_ready "$scratch/change-set.json" "$arn" "$operation"; then
+  fail 'The reviewed change set is no longer available or no longer matches the plan.'
+fi
+
+if ! aws cloudformation get-template --change-set-name "$arn" --template-stage Original \
+      --query TemplateBody --output json > "$scratch/template.json" 2>/dev/null ||
+  ! jq -e --slurpfile expected "$template" '(if type == "string" then fromjson else . end) == $expected[0]' \
+    "$scratch/template.json" > /dev/null 2>&1; then
+  fail 'CloudFormation template differs from the reviewed plan.'
+fi
+
+require_current_main
+
+aws cloudformation update-termination-protection --enable-termination-protection --stack-name "$stack" > /dev/null 2>&1 ||
+  fail 'Could not enable termination protection. No change set was executed.'
+aws cloudformation execute-change-set --change-set-name "$arn" > /dev/null 2>&1 ||
+  fail 'CloudFormation could not execute the reviewed change set. Inspect its status before retrying.'
+aws cloudformation wait "stack-$operation-complete" --stack-name "$stack" > /dev/null 2>&1 ||
+  fail 'CloudFormation did not report success. Inspect the stack events before retrying.'
+[[ "$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].EnableTerminationProtection' --output text 2>/dev/null)" == True ]] ||
+  fail 'The deployment finished, but termination protection could not be verified.'
+
+printf 'Applied the reviewed %s change set for %s with termination protection enabled.\n' "$operation" "$stack" >> "$GITHUB_STEP_SUMMARY"
