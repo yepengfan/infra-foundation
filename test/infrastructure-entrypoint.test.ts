@@ -42,26 +42,31 @@ function makeOfflineAwsEnv(overrides: Record<string, string> = {}): NodeJS.Proce
   };
 }
 
+function writeCdkProject(workDir: string, includeHostedZoneContext: boolean) {
+  const cdkConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'cdk.json'), 'utf8')) as Record<string, unknown>;
+  fs.writeFileSync(
+    path.join(workDir, 'cdk.json'),
+    JSON.stringify({ ...cdkConfig, app: `${JSON.stringify(TSX_BIN)} ${JSON.stringify(APP_ENTRYPOINT)}` }),
+  );
+  if (includeHostedZoneContext) {
+    fs.writeFileSync(
+      path.join(workDir, 'cdk.context.json'),
+      JSON.stringify({
+        [hostedZoneContextKey(TEST_ACCOUNT, TEST_REGION, domainName)]: {
+          Id: `/hostedzone/${TEST_HOSTED_ZONE_ID}`,
+          Name: `${domainName}.`,
+        },
+      }),
+    );
+  }
+}
+
 describe('CDK entrypoint', { timeout: 60_000 }, () => {
   it('synthesizes InfraFoundation offline when explicit test fixtures are supplied via cdk.context.json', () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-synth-'));
     const outDir = path.join(workDir, 'cdk.out');
     try {
-      const cdkConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'cdk.json'), 'utf8')) as Record<string, unknown>;
-      fs.writeFileSync(
-        path.join(workDir, 'cdk.json'),
-        JSON.stringify({ ...cdkConfig, app: `${TSX_BIN} ${APP_ENTRYPOINT}` }),
-      );
-      fs.writeFileSync(
-        path.join(workDir, 'cdk.context.json'),
-        JSON.stringify({
-          [hostedZoneContextKey(TEST_ACCOUNT, TEST_REGION, domainName)]: {
-            Id: `/hostedzone/${TEST_HOSTED_ZONE_ID}`,
-            Name: `${domainName}.`,
-          },
-        }),
-      );
-
+      writeCdkProject(workDir, true);
       const result = spawnSync(
         CDK_BIN,
         [
@@ -95,7 +100,7 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ['missing account', {}],
+    ['missing account', {}, true, /Set AWS_ACCOUNT_ID/u],
     [
       'empty AWS_ACCOUNT_ID alongside CDK_DEFAULT_ACCOUNT',
       {
@@ -103,6 +108,8 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
         CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
         CDK_DEFAULT_REGION: TEST_REGION,
       },
+      true,
+      /AWS_ACCOUNT_ID is set but empty/u,
     ],
     [
       'missing hosted-zone context for explicit account',
@@ -110,24 +117,20 @@ describe('CDK entrypoint', { timeout: 60_000 }, () => {
         AWS_ACCOUNT_ID: TEST_ACCOUNT,
         AWS_REGION: TEST_REGION,
       },
+      false,
+      /Context lookups have been disabled/u,
     ],
-  ])('fails closed during synth on %s', (_label, envOverrides) => {
+  ])('fails closed during synth on %s', (_label, envOverrides, includeHostedZoneContext, expectedError) => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-fail-'));
     try {
+      writeCdkProject(workDir, includeHostedZoneContext);
       const result = spawnSync(
         CDK_BIN,
-        [
-          'synth',
-          '--app',
-          `${TSX_BIN} ${APP_ENTRYPOINT}`,
-          '--no-lookups',
-          '--quiet',
-          '--output',
-          path.join(workDir, 'cdk.out'),
-        ],
+        ['synth', '--no-lookups', '--quiet', '--output', path.join(workDir, 'cdk.out')],
         { cwd: workDir, encoding: 'utf8', env: makeOfflineAwsEnv(envOverrides) },
       );
       expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(expectedError);
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });
     }
