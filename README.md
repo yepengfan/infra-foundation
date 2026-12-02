@@ -37,7 +37,8 @@ IDs, hosted zone IDs, and IP addresses out of commits.
 ## Deployment
 
 GitHub Actions prepares a CloudFormation change set from `main` and waits for
-manual production approval. For the first deployment, complete the cutover
-before approving apply.
+manual production approval. For the first deployment, back up DNS, approve
+with the existing records in place, and check the result. Use the deletion
+fallback only if CloudFormation rejects an existing record.
 
 [First deployment cutover](docs/cutover.md) · [Mail record configuration](config/foundation.json)

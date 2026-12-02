@@ -1,6 +1,6 @@
 # First deployment cutover
 
-Recover the failed stack using the steps below before requesting a fresh plan. Do not approve the `production` deployment until you have completed the DNS cutover in step 3. Remove the manual records immediately before approval to minimize the mail interruption.
+Back up DNS before approving the first `CREATE`. Leave the existing mail records and ACM validation CNAME in place for this attempt. The mail record values and 300-second TTL now match the template. CloudFormation may accept matching records, but that behavior has yet to be verified for this stack. The manual ACM certificate has already been deleted.
 
 > **Never delete the Route 53 hosted zone for `yepengfan.com`, and never delete its apex `NS` or `SOA` records.**
 
@@ -23,28 +23,13 @@ aws route53 list-resource-record-sets \
   > /tmp/yepengfan-route53-backup.json
 ```
 
-The manual ACM certificate is already gone. Identify the remaining ACM validation `CNAME` in the backup by its underscore-prefixed name and `acm-validations.aws.` target.
+### 2. Review and approve the CI `CREATE` change set
 
-### 2. Wait for the CI `CREATE` change set
+Update the deployed `InfraFoundationGitHubTrust` stack before the plan runs. Review the planned additions on `main`. Once the backup is saved, approve the waiting `production` deployment with the records in place. [Trust stack instructions](github-actions.md#one-time-aws-setup)
 
-Let the CI plan job on `main` prepare an unexecuted `CREATE` change set. Review the planned additions and leave the apply job waiting while you complete step 3. [CloudFormation change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html)
+### 3. Check the result
 
-### 3. Delete the manual DNS records
-
-In the AWS console, open the `yepengfan.com` hosted zone in Route 53. Delete only these records.
-
-- Manual apex `MX` record
-- Manual apex `TXT` (SPF) record
-- Manual `_dmarc.yepengfan.com` `TXT` record
-- The leftover ACM DNS validation `CNAME` identified in step 1
-
-The mail records now use the same 300-second TTL as the manual records. CloudFormation may accept existing mail records whose properties match exactly. That behavior has yet to be verified for this stack. Use the deletion steps above for this cutover.
-
-### 4. Approve apply immediately
-
-Approve the waiting production deployment immediately. CloudFormation recreates the mail records, issues the DNS-validated certificate, and writes the three SSM parameters.
-
-## Post-deploy verification
+Check the apply job and CloudFormation stack events. If CloudFormation rejects an existing DNS record, verify that it is still present after rollback and follow the deletion fallback below. On success, verify the DNS records, termination protection, SSM parameters, and certificate.
 
 ```sh
 # 1. Public DNS records
@@ -83,50 +68,18 @@ aws acm describe-certificate \
 
 Check the DNS results against the configured MX, SPF, and DMARC values. Confirm the stack is `CREATE_COMPLETE` with termination protection enabled, all three SSM parameters are present, and ACM reports `ISSUED` for the apex and wildcard certificate. Then send a test email to an address on `yepengfan.com` to confirm ImprovMX forwarding. [Expected mail records](../config/foundation.json)
 
-## Recover from a failed first deployment
+## Recover from a failed CREATE
 
-The first `CREATE` rolled back to `ROLLBACK_COMPLETE`. ACM denied the certificate request, and CloudFormation rejected the existing mail records because their 300-second TTL differed from the template's 1800 seconds. Route 53 still has the manual mail records and the old validation CNAME. ACM has no certificate to delete.
+Inspect the failed stack events and any resources left in Route 53, ACM, and SSM. CloudFormation can retain DNS records and certificates after rollback. Verify that an orphaned certificate is unused before deleting it. [CloudFormation deletion policies](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
 
-1. **Inspect failed events and retained resources.**
+After `InfraFoundation` reaches `ROLLBACK_COMPLETE`, disable its termination protection if enabled, delete the failed stack, and wait for deletion. Re-run `validate` for the current push to `main` to trigger a fresh plan.
 
-   ```sh
-   aws cloudformation describe-stack-events \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin \
-     --query 'StackEvents[?ResourceStatus==`CREATE_FAILED`].[LogicalResourceId,ResourceType,ResourceStatusReason]' \
-     --output table
+### Deletion fallback for an existing DNS record conflict
 
-   aws cloudformation describe-stack-resources \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin \
-     --query 'StackResources[*].[LogicalResourceId,ResourceType,PhysicalResourceId,ResourceStatus]' \
-     --output table
-   ```
+Use this fallback only if the stack events show that CloudFormation rejected an existing DNS record. Wait for the new `CREATE` plan and review it. In the `yepengfan.com` hosted zone, remove these records if still present immediately before approving apply.
 
-2. **Disable termination protection if enabled, then delete the failed `ROLLBACK_COMPLETE` stack.**
+- The apex `MX` record and apex SPF `TXT` record
+- The `_dmarc.yepengfan.com` `TXT` record
+- The leftover ACM validation `CNAME` with an underscore-prefixed name and an `acm-validations.aws.` target, identified in the DNS backup
 
-   ```sh
-   aws cloudformation update-termination-protection \
-     --region ap-southeast-2 \
-     --no-enable-termination-protection \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin
-
-   aws cloudformation delete-stack \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin
-
-   aws cloudformation wait stack-delete-complete \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin
-   ```
-
-3. **Update the deployed IAM trust stack.** Use the owner SSO procedure for an `UPDATE` to `InfraFoundationGitHubTrust`. The plan checks the deployed IAM template against the current source. [Trust stack instructions](github-actions.md#one-time-aws-setup)
-
-4. **Run a fresh plan.** Re-run `validate` for the current push to `main` to trigger a new plan, or use a run already started by that push. Review the fresh `CREATE` change set and follow steps 1 through 4 above. Keep the manual DNS records in place until the apply job is waiting for approval.
-
-If a later attempt creates resources before rolling back, check Route 53, ACM, and the three foundation SSM parameter names before retrying. CloudFormation can retain created DNS records and certificates. Remove only conflicting records during the next cutover and verify that any orphaned certificate is unused before deleting it. [CloudFormation deletion policies](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
+Approve the waiting deployment immediately to minimize the mail interruption. Repeat the checks in step 3.
