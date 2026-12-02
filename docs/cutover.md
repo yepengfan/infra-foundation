@@ -25,6 +25,8 @@ aws route53 list-resource-record-sets \
 
 ### 2. Review and approve the CI `CREATE` change set
 
+If an earlier attempt left `InfraFoundation` in `ROLLBACK_COMPLETE`, [clear the failed stack](#recover-from-a-failed-create) before requesting a new plan.
+
 Update the deployed `InfraFoundationGitHubTrust` stack before the plan runs. Review the planned additions on `main`. Once the backup is saved, approve the waiting `production` deployment with the records in place. [Trust stack instructions](github-actions.md#one-time-aws-setup)
 
 ### 3. Check the result
