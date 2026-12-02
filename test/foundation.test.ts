@@ -56,7 +56,7 @@ describe('InfraFoundationStack', () => {
     ]);
   });
 
-  it('creates MX, SPF, and DMARC records with RemovalPolicy.RETAIN', () => {
+  it('creates retained MX, SPF, and DMARC records with a 300-second TTL', () => {
     const { template } = synthFoundation();
     template.resourceCountIs('AWS::Route53::RecordSet', 3);
 
@@ -67,6 +67,7 @@ describe('InfraFoundationStack', () => {
         HostedZoneId: TEST_HOSTED_ZONE_ID,
         Name: 'yepengfan.com.',
         Type: 'MX',
+        TTL: '300',
         ResourceRecords: ['10 mx1.improvmx.com', '20 mx2.improvmx.com'],
       },
     });
@@ -78,6 +79,7 @@ describe('InfraFoundationStack', () => {
         HostedZoneId: TEST_HOSTED_ZONE_ID,
         Name: 'yepengfan.com.',
         Type: 'TXT',
+        TTL: '300',
         ResourceRecords: ['"v=spf1 include:spf.improvmx.com include:_spf.google.com ~all"'],
       },
     });
@@ -89,6 +91,7 @@ describe('InfraFoundationStack', () => {
         HostedZoneId: TEST_HOSTED_ZONE_ID,
         Name: '_dmarc.yepengfan.com.',
         Type: 'TXT',
+        TTL: '300',
         ResourceRecords: ['"v=DMARC1; p=none"'],
       },
     });

@@ -1,10 +1,10 @@
 # First deployment cutover
 
-Start this cutover once GitHub Actions can prepare and apply the stack. Remove the manual records immediately before approving the waiting CloudFormation `CREATE` change set to minimize the mail interruption. [CloudFormation change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html)
+Back up DNS before approving the first `CREATE`. Leave the existing mail records and ACM validation CNAME in place for this attempt. The mail record values and 300-second TTL now match the template. CloudFormation may accept matching records, but that behavior has yet to be verified for this stack. The manual ACM certificate has already been deleted.
 
 > **Never delete the Route 53 hosted zone for `yepengfan.com`, and never delete its apex `NS` or `SOA` records.**
 
-### 1. Record current manual values
+### 1. Back up the current DNS records
 
 Use your local `obsidian-admin` SSO profile to save a backup outside the repository.
 
@@ -21,49 +21,17 @@ aws route53 list-resource-record-sets \
   --hosted-zone-id "$ZONE_ID" \
   --profile obsidian-admin \
   > /tmp/yepengfan-route53-backup.json
-
-aws acm list-certificates \
-  --region ap-southeast-2 \
-  --profile obsidian-admin \
-  > /tmp/yepengfan-acm-list-backup.json
 ```
 
-### 2. Confirm the manual ACM certificate is unused
+### 2. Review and approve the CI `CREATE` change set
 
-Use the manual certificate ARN from `/tmp/yepengfan-acm-list-backup.json` to check `InUseBy`.
+If an earlier attempt left `InfraFoundation` in `ROLLBACK_COMPLETE`, [clear the failed stack](#recover-from-a-failed-create) before requesting a new plan.
 
-```sh
-MANUAL_CERT_ARN="<paste-manual-certificate-arn>"
-aws acm describe-certificate \
-  --region ap-southeast-2 \
-  --certificate-arn "$MANUAL_CERT_ARN" \
-  --profile obsidian-admin \
-  --query 'Certificate.{Status:Status,DomainName:DomainName,SANs:SubjectAlternativeNames,InUseBy:InUseBy,ValidationOptions:DomainValidationOptions}'
-```
+Update the deployed `InfraFoundationGitHubTrust` stack before the plan runs. If you need a fresh plan, re-run `validate` for the current push to `main` after the trust stack is current. Review the planned additions, then approve the waiting `production` deployment with the records in place once the backup is saved. [Trust stack instructions](github-actions.md#one-time-aws-setup)
 
-Confirm `InUseBy` is `[]` (detach/migrate any consumer first) and note each DNS validation `CNAME` in `ValidationOptions`.
+### 3. Check the result
 
-### 3. Wait for the CI `CREATE` change set
-
-Let the CI plan job on `main` prepare an unexecuted `CREATE` change set. Review the planned additions and keep the apply job waiting for approval while you complete step 4.
-
-### 4. Delete the manual resources
-
-In the AWS console, open the `yepengfan.com` hosted zone in Route 53. Delete only these records.
-
-- Manual apex `MX` record
-- Manual apex `TXT` (SPF) record
-- Manual `_dmarc.yepengfan.com` `TXT` record
-- Each ACM DNS validation `CNAME` from step 2 (`_<hash>.yepengfan.com`)
-
-Keep the hosted zone and its apex `NS` and `SOA` records. Then open ACM in
-`ap-southeast-2` and delete the unused manual certificate (`$MANUAL_CERT_ARN`).
-
-### 5. Approve apply immediately
-
-Approve the waiting production deployment immediately. CloudFormation recreates the mail records, issues the DNS-validated certificate, and writes the three SSM parameters.
-
-## Post-deploy verification
+Check the apply job and CloudFormation stack events. If CloudFormation rejects an existing DNS record, verify that it is still present after rollback and follow the deletion fallback below. On success, verify the DNS records, termination protection, SSM parameters, and certificate.
 
 ```sh
 # 1. Public DNS records
@@ -102,51 +70,18 @@ aws acm describe-certificate \
 
 Check the DNS results against the configured MX, SPF, and DMARC values. Confirm the stack is `CREATE_COMPLETE` with termination protection enabled, all three SSM parameters are present, and ACM reports `ISSUED` for the apex and wildcard certificate. Then send a test email to an address on `yepengfan.com` to confirm ImprovMX forwarding. [Expected mail records](../config/foundation.json)
 
-## Recover from a failed first deployment
+## Recover from a failed CREATE
 
-Use these steps if the first deployment rolls back to `ROLLBACK_COMPLETE`. CloudFormation can retain mail records and the certificate created during the failed attempt. Leftover records can block a retry. [CloudFormation deletion policies](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
+Inspect the failed stack events and any resources left in Route 53, ACM, and SSM. CloudFormation can retain DNS records and certificates after rollback. Verify that an orphaned certificate is unused before deleting it. [CloudFormation deletion policies](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
 
-1. **Inspect failed events and retained resources.**
+After `InfraFoundation` reaches `ROLLBACK_COMPLETE`, disable its termination protection if enabled, delete the failed stack, and wait for deletion. Return to step 2 to check the trust stack and request a fresh plan.
 
-   ```sh
-   aws cloudformation describe-stack-events \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin \
-     --query 'StackEvents[?ResourceStatus==`CREATE_FAILED`].[LogicalResourceId,ResourceType,ResourceStatusReason]' \
-     --output table
+### Deletion fallback for an existing DNS record conflict
 
-   aws cloudformation describe-stack-resources \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin \
-     --query 'StackResources[*].[LogicalResourceId,ResourceType,PhysicalResourceId,ResourceStatus]' \
-     --output table
-   ```
+Use this fallback only if the stack events show that CloudFormation rejected an existing DNS record. Wait for the new `CREATE` plan and review it. In the `yepengfan.com` hosted zone, remove these records if still present immediately before approving apply.
 
-2. **Disable termination protection if enabled, then delete the failed `ROLLBACK_COMPLETE` stack.**
+- The apex `MX` record and apex SPF `TXT` record
+- The `_dmarc.yepengfan.com` `TXT` record
+- The leftover ACM validation `CNAME` with an underscore-prefixed name and an `acm-validations.aws.` target, identified in the DNS backup
 
-   ```sh
-   aws cloudformation update-termination-protection \
-     --region ap-southeast-2 \
-     --no-enable-termination-protection \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin
-
-   aws cloudformation delete-stack \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin
-
-   aws cloudformation wait stack-delete-complete \
-     --region ap-southeast-2 \
-     --stack-name InfraFoundation \
-     --profile obsidian-admin
-   ```
-
-3. **Delete orphaned resources from the failed attempt.**
-   - **In Route 53**, remove any orphaned `MX`, apex `TXT` (SPF), `_dmarc` `TXT`, or ACM validation `CNAME` records. **Never delete the hosted zone or its `NS`/`SOA` records.**
-   - **In ACM (`ap-southeast-2`)**, verify `InUseBy` is `[]` and delete any orphaned certificate from the failed attempt.
-   - **In SSM (`ap-southeast-2`)**, confirm the three `/foundation/*` parameters are absent.
-
-4. **Retry.** Re-run the plan/apply workflow on `main`, review the fresh `CREATE` change set, and approve apply.
+Approve the waiting deployment immediately to minimize the mail interruption. Repeat the checks in step 3.

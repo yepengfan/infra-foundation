@@ -2,7 +2,8 @@ import { App } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
 import { hostedZoneContextKey } from '../infra/environment.js';
-import { loadFoundationConfig } from '../infra/foundation-config.js';
+import { FOUNDATION_STACK_NAME, loadFoundationConfig } from '../infra/foundation-config.js';
+import { InfraFoundationStack } from '../infra/foundation-stack.js';
 import { loadGitHubConfig } from '../infra/github-config.js';
 import { GITHUB_TRUST_STACK_NAME, GitHubTrustStack } from '../infra/github-stack.js';
 
@@ -26,6 +27,10 @@ const stack = new GitHubTrustStack(app, GITHUB_TRUST_STACK_NAME, {
   foundation,
   github,
 });
+const foundationStack = new InfraFoundationStack(app, FOUNDATION_STACK_NAME, {
+  env: { account: ACCOUNT, region: REGION },
+  config: foundation,
+});
 const template = Template.fromStack(stack);
 const arn = (suffix: string): unknown => stack.resolve(`arn:${stack.partition}:${suffix}`);
 const stackArn = (name: string) => arn(`cloudformation:${REGION}:${ACCOUNT}:stack/${name}/*`);
@@ -44,6 +49,8 @@ type Statement = {
   Principal?: { Federated?: unknown; Service?: string };
   Condition?: {
     StringEquals?: Record<string, string>;
+    StringEqualsIfExists?: Record<string, string>;
+    'ForAllValues:StringEquals'?: Record<string, string[]>;
   };
 };
 type RoleResource = {
@@ -180,16 +187,26 @@ describe('GitHub trust stack', () => {
       allow(['route53:GetHostedZone', 'route53:ListResourceRecordSets'], zone),
       allow('route53:GetChange', arn('route53:::change/*')),
       allow('acm:RequestCertificate', '*', {
-        StringEquals: { 'aws:RequestedRegion': REGION, 'acm:ValidationMethod': 'DNS', ...requestTag },
+        StringEquals: { 'aws:RequestedRegion': REGION, 'acm:ValidationMethod': 'DNS' },
         'ForAllValues:StringEquals': { 'acm:DomainNames': ['yepengfan.com', '*.yepengfan.com'] },
         Null: { 'acm:DomainNames': 'false', 'acm:CertificateAuthority': 'true' },
       }),
-      allow(['acm:DescribeCertificate', 'acm:ListTagsForCertificate', 'acm:UpdateCertificateOptions', 'acm:DeleteCertificate'], certificate, {
-        StringEquals: resourceTag,
+      allow(['acm:DescribeCertificate', 'acm:ListTagsForCertificate'], certificate, {
+        StringEqualsIfExists: resourceTag,
       }),
       allow('acm:AddTagsToCertificate', certificate, {
+        StringEqualsIfExists: { ...resourceTag, ...requestTag },
+        'ForAllValues:StringEquals': {
+          'aws:TagKeys': [
+            'infra-foundation:stack',
+            'aws:cloudformation:logical-id',
+            'aws:cloudformation:stack-id',
+            'aws:cloudformation:stack-name',
+          ],
+        },
+      }),
+      allow('acm:UpdateCertificateOptions', certificate, {
         StringEquals: resourceTag,
-        StringEqualsIfExists: requestTag,
       }),
       allow('acm:RemoveTagsFromCertificate', certificate, {
         StringEquals: resourceTag,
@@ -202,5 +219,34 @@ describe('GitHub trust stack', () => {
         ),
       ),
     ]);
+  });
+
+  it('allows issuance and tagging of the synthesized foundation certificate', () => {
+    const certificates = Template.fromStack(foundationStack).findResources('AWS::CertificateManager::Certificate');
+    const [resource] = Object.values(certificates) as {
+      Properties: {
+        DomainName: string;
+        SubjectAlternativeNames: string[];
+        ValidationMethod: string;
+        Tags: { Key: string; Value: string }[];
+      };
+    }[];
+    if (!resource) throw new Error('Missing synthesized foundation certificate');
+    const { Properties: certificate } = resource;
+    const { statements } = role(github.executionRoleName);
+    const request = statements.find(({ Action }) => Action === 'acm:RequestCertificate');
+    const tag = statements.find(({ Action }) => Action === 'acm:AddTagsToCertificate');
+
+    expect(request?.Condition?.StringEquals?.['acm:ValidationMethod']).toBe(certificate.ValidationMethod);
+    expect(request?.Condition?.['ForAllValues:StringEquals']?.['acm:DomainNames']).toEqual(
+      expect.arrayContaining([certificate.DomainName, ...certificate.SubjectAlternativeNames]),
+    );
+    expect(tag?.Condition?.['ForAllValues:StringEquals']?.['aws:TagKeys']).toEqual(
+      expect.arrayContaining(certificate.Tags.map(({ Key }) => Key)),
+    );
+    for (const { Key, Value } of certificate.Tags) {
+      const allowedValue = tag?.Condition?.StringEqualsIfExists?.[`aws:RequestTag/${Key}`];
+      if (allowedValue !== undefined) expect(allowedValue).toBe(Value);
+    }
   });
 });

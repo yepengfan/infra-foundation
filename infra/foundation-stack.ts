@@ -1,4 +1,4 @@
-import { DefaultStackSynthesizer, RemovalPolicy, Stack, Tags, type StackProps } from 'aws-cdk-lib';
+import { DefaultStackSynthesizer, Duration, RemovalPolicy, Stack, Tags, type StackProps } from 'aws-cdk-lib';
 import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
@@ -11,17 +11,21 @@ export interface InfraFoundationStackProps {
 }
 
 function createRetainedMailRecords(scope: Construct, zone: route53.IHostedZone, config: FoundationConfig): void {
+  const ttl = Duration.seconds(300);
   const records = [
     new route53.MxRecord(scope, 'MailMxRecord', {
       zone,
+      ttl,
       values: config.mxRecords.map(({ priority, hostName }) => ({ priority, hostName })),
     }),
     new route53.TxtRecord(scope, 'MailSpfRecord', {
       zone,
+      ttl,
       values: [config.spfRecord],
     }),
     new route53.TxtRecord(scope, 'MailDmarcRecord', {
       zone,
+      ttl,
       recordName: config.dmarcRecordName,
       values: [config.dmarcRecord],
     }),
@@ -88,6 +92,8 @@ export class InfraFoundationStack extends Stack {
       validation: acm.CertificateValidation.fromDns(hostedZone),
     });
     certificate.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    // Keep the generated template within the execution role's certificate tag allowlist.
+    Tags.of(certificate).remove('Name');
     Tags.of(certificate).add(FOUNDATION_CERTIFICATE_TAG, FOUNDATION_STACK_NAME);
 
     createFoundationParameters(this, hostedZone.hostedZoneId, config.domainName, certificate.certificateArn);

@@ -71,24 +71,38 @@ function executionPolicy(
         actions: ['acm:RequestCertificate'],
         resources: ['*'],
         conditions: {
-          StringEquals: { 'aws:RequestedRegion': stack.region, 'acm:ValidationMethod': 'DNS', ...requestedOwner },
+          StringEquals: { 'aws:RequestedRegion': stack.region, 'acm:ValidationMethod': 'DNS' },
           'ForAllValues:StringEquals': { 'acm:DomainNames': [domainName, `*.${domainName}`] },
           Null: { 'acm:DomainNames': 'false', 'acm:CertificateAuthority': 'true' },
         },
       }),
+      // CloudFormation can read the new certificate before the owner tag is visible.
       new iam.PolicyStatement({
-        actions: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate', 'acm:UpdateCertificateOptions', 'acm:DeleteCertificate'],
+        actions: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate'],
         resources: [certificateArn],
-        conditions: { StringEquals: certificateOwner },
+        conditions: { StringEqualsIfExists: certificateOwner },
       }),
-      // The owner tag is present in the tagging context on create and cannot be attached to an unrelated certificate.
+      // ACM also checks this permission for tagged requests. Allow the initial tag write.
       new iam.PolicyStatement({
         actions: ['acm:AddTagsToCertificate'],
         resources: [certificateArn],
         conditions: {
-          StringEquals: certificateOwner,
-          StringEqualsIfExists: requestedOwner,
+          StringEqualsIfExists: { ...certificateOwner, ...requestedOwner },
+          'ForAllValues:StringEquals': {
+            'aws:TagKeys': [
+              FOUNDATION_CERTIFICATE_TAG,
+              'aws:cloudformation:logical-id',
+              'aws:cloudformation:stack-id',
+              'aws:cloudformation:stack-name',
+            ],
+          },
         },
+      }),
+      // Keep updates owner-scoped and leave deletion of retained certificates to the operator.
+      new iam.PolicyStatement({
+        actions: ['acm:UpdateCertificateOptions'],
+        resources: [certificateArn],
+        conditions: { StringEquals: certificateOwner },
       }),
       new iam.PolicyStatement({
         actions: ['acm:RemoveTagsFromCertificate'],
