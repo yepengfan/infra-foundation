@@ -4,7 +4,9 @@
 
 Both roles require the immutable subject for `yepengfan/infra-foundation` and their exact GitHub environment. They obtain the hosted zone ID from the trust stack's `HostedZoneId` output. Plan can also read the trust stack template so CI can verify the deployed permissions match the source.
 
-CloudFormation can manage the apex MX and SPF, the DMARC TXT, and the apex ACM validation CNAME in the existing hosted zone. It can request public DNS-validated certificates for `yepengfan.com` and `*.yepengfan.com` in the target region and manage certificates tagged `infra-foundation:stack=InfraFoundation`. Parameter Store permissions target only `/foundation/hosted-zone-id`, `/foundation/hosted-zone-name`, and `/foundation/wildcard-cert-arn`.
+CloudFormation can manage the apex MX and SPF, the DMARC TXT, and the apex ACM validation CNAME in the existing hosted zone. It can request public DNS-validated certificates for `yepengfan.com` and `*.yepengfan.com` in the target region. ACM assigns the certificate ARN during creation and exposes no domain filter for certificate reads or tagging. The role can read metadata and tags and apply the foundation and CloudFormation tags to certificates in the account and region that have no conflicting foundation owner tag. Certificate option updates and tag removal require the foundation owner tag. An operator handles any deletion of a retained certificate. [ACM IAM actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_acm.html)
+
+Parameter Store permissions target only `/foundation/hosted-zone-id`, `/foundation/hosted-zone-name`, and `/foundation/wildcard-cert-arn`.
 
 ## One-time AWS setup
 
@@ -101,6 +103,6 @@ Use GitHub's default immutable OIDC subject format with the prefix in `config/gi
 
 1. Open **Actions > plan and apply** after `validate` succeeds on a push to `main`. The workflow checks both environments and the current revision before signing in to AWS. Plan stops if it cannot assume the plan role or if the deployed IAM trust stack differs from the source.
 2. Review the plan in the run summary. It lists the change set name, resource actions, and manifest digest. Use the name to inspect the change set in the CloudFormation console. If the plan has no changes, the run ends without requesting approval.
-3. For the first `CREATE`, complete the manual DNS and ACM cutover in the repository README immediately before approval. In GitHub Actions, select **Review deployments**, choose `production`, and approve. Apply rechecks `main` and verifies the manifest and native CloudFormation template before executing the reviewed change set.
+3. For the first `CREATE`, complete the [DNS cutover](cutover.md) immediately before approval. In GitHub Actions, select **Review deployments**, choose `production`, and approve. Apply rechecks `main` and verifies the manifest and native CloudFormation template before executing the reviewed change set.
 
 The manifest is retained for seven days. If the revision is stale or the manifest has expired, validate the current `main` revision again to generate a fresh plan.

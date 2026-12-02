@@ -180,16 +180,26 @@ describe('GitHub trust stack', () => {
       allow(['route53:GetHostedZone', 'route53:ListResourceRecordSets'], zone),
       allow('route53:GetChange', arn('route53:::change/*')),
       allow('acm:RequestCertificate', '*', {
-        StringEquals: { 'aws:RequestedRegion': REGION, 'acm:ValidationMethod': 'DNS', ...requestTag },
+        StringEquals: { 'aws:RequestedRegion': REGION, 'acm:ValidationMethod': 'DNS' },
         'ForAllValues:StringEquals': { 'acm:DomainNames': ['yepengfan.com', '*.yepengfan.com'] },
         Null: { 'acm:DomainNames': 'false', 'acm:CertificateAuthority': 'true' },
       }),
-      allow(['acm:DescribeCertificate', 'acm:ListTagsForCertificate', 'acm:UpdateCertificateOptions', 'acm:DeleteCertificate'], certificate, {
-        StringEquals: resourceTag,
+      allow(['acm:DescribeCertificate', 'acm:ListTagsForCertificate'], certificate, {
+        StringEqualsIfExists: resourceTag,
       }),
       allow('acm:AddTagsToCertificate', certificate, {
+        StringEqualsIfExists: { ...resourceTag, ...requestTag },
+        'ForAllValues:StringEquals': {
+          'aws:TagKeys': [
+            'infra-foundation:stack',
+            'aws:cloudformation:logical-id',
+            'aws:cloudformation:stack-id',
+            'aws:cloudformation:stack-name',
+          ],
+        },
+      }),
+      allow('acm:UpdateCertificateOptions', certificate, {
         StringEquals: resourceTag,
-        StringEqualsIfExists: requestTag,
       }),
       allow('acm:RemoveTagsFromCertificate', certificate, {
         StringEquals: resourceTag,

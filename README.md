@@ -36,7 +36,8 @@ IDs, hosted zone IDs, and IP addresses out of commits.
 
 ## Deployment
 
-Deployment through GitHub Actions is planned. Review the CloudFormation change
-set before manually approving apply.
+GitHub Actions prepares a CloudFormation change set from `main` and waits for
+manual production approval. For the first deployment, complete the cutover
+before approving apply.
 
 [First deployment cutover](docs/cutover.md) · [Mail record configuration](config/foundation.json)

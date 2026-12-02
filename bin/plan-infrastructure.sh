@@ -82,6 +82,10 @@ digest=$(sha256 "$manifest")
     end
   ' "$plan"
   printf '\nReview this named change set in CloudFormation before approving production.\n'
+  if [[ "$operation" == create ]]; then
+    printf '\n> **First CREATE:** Do not approve production until you complete the DNS cutover. [Cutover steps](https://github.com/%s/blob/%s/docs/cutover.md)\n' \
+      "$GITHUB_REPOSITORY" "$SOURCE_SHA"
+  fi
 } >> "$GITHUB_STEP_SUMMARY"
 
 printf 'plan_digest=%s\nhas_changes=true\n' "$digest" >> "$GITHUB_OUTPUT"

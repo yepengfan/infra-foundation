@@ -1,10 +1,10 @@
 # First deployment cutover
 
-Start this cutover once GitHub Actions can prepare and apply the stack. Remove the manual records immediately before approving the waiting CloudFormation `CREATE` change set to minimize the mail interruption. [CloudFormation change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html)
+Recover the failed stack using the steps below before requesting a fresh plan. Do not approve the `production` deployment until you have completed the DNS cutover in step 3. Remove the manual records immediately before approval to minimize the mail interruption.
 
 > **Never delete the Route 53 hosted zone for `yepengfan.com`, and never delete its apex `NS` or `SOA` records.**
 
-### 1. Record current manual values
+### 1. Back up the current DNS records
 
 Use your local `obsidian-admin` SSO profile to save a backup outside the repository.
 
@@ -21,45 +21,26 @@ aws route53 list-resource-record-sets \
   --hosted-zone-id "$ZONE_ID" \
   --profile obsidian-admin \
   > /tmp/yepengfan-route53-backup.json
-
-aws acm list-certificates \
-  --region ap-southeast-2 \
-  --profile obsidian-admin \
-  > /tmp/yepengfan-acm-list-backup.json
 ```
 
-### 2. Confirm the manual ACM certificate is unused
+The manual ACM certificate is already gone. Identify the remaining ACM validation `CNAME` in the backup by its underscore-prefixed name and `acm-validations.aws.` target.
 
-Use the manual certificate ARN from `/tmp/yepengfan-acm-list-backup.json` to check `InUseBy`.
+### 2. Wait for the CI `CREATE` change set
 
-```sh
-MANUAL_CERT_ARN="<paste-manual-certificate-arn>"
-aws acm describe-certificate \
-  --region ap-southeast-2 \
-  --certificate-arn "$MANUAL_CERT_ARN" \
-  --profile obsidian-admin \
-  --query 'Certificate.{Status:Status,DomainName:DomainName,SANs:SubjectAlternativeNames,InUseBy:InUseBy,ValidationOptions:DomainValidationOptions}'
-```
+Let the CI plan job on `main` prepare an unexecuted `CREATE` change set. Review the planned additions and leave the apply job waiting while you complete step 3. [CloudFormation change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html)
 
-Confirm `InUseBy` is `[]` (detach/migrate any consumer first) and note each DNS validation `CNAME` in `ValidationOptions`.
-
-### 3. Wait for the CI `CREATE` change set
-
-Let the CI plan job on `main` prepare an unexecuted `CREATE` change set. Review the planned additions and keep the apply job waiting for approval while you complete step 4.
-
-### 4. Delete the manual resources
+### 3. Delete the manual DNS records
 
 In the AWS console, open the `yepengfan.com` hosted zone in Route 53. Delete only these records.
 
 - Manual apex `MX` record
 - Manual apex `TXT` (SPF) record
 - Manual `_dmarc.yepengfan.com` `TXT` record
-- Each ACM DNS validation `CNAME` from step 2 (`_<hash>.yepengfan.com`)
+- The leftover ACM DNS validation `CNAME` identified in step 1
 
-Keep the hosted zone and its apex `NS` and `SOA` records. Then open ACM in
-`ap-southeast-2` and delete the unused manual certificate (`$MANUAL_CERT_ARN`).
+The mail records now use the same 300-second TTL as the manual records. CloudFormation may accept existing mail records whose properties match exactly. That behavior has yet to be verified for this stack. Use the deletion steps above for this cutover.
 
-### 5. Approve apply immediately
+### 4. Approve apply immediately
 
 Approve the waiting production deployment immediately. CloudFormation recreates the mail records, issues the DNS-validated certificate, and writes the three SSM parameters.
 
@@ -104,7 +85,7 @@ Check the DNS results against the configured MX, SPF, and DMARC values. Confirm 
 
 ## Recover from a failed first deployment
 
-Use these steps if the first deployment rolls back to `ROLLBACK_COMPLETE`. CloudFormation can retain mail records and the certificate created during the failed attempt. Leftover records can block a retry. [CloudFormation deletion policies](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
+The first `CREATE` rolled back to `ROLLBACK_COMPLETE`. ACM denied the certificate request, and CloudFormation rejected the existing mail records because their 300-second TTL differed from the template's 1800 seconds. Route 53 still has the manual mail records and the old validation CNAME. ACM has no certificate to delete.
 
 1. **Inspect failed events and retained resources.**
 
@@ -144,9 +125,8 @@ Use these steps if the first deployment rolls back to `ROLLBACK_COMPLETE`. Cloud
      --profile obsidian-admin
    ```
 
-3. **Delete orphaned resources from the failed attempt.**
-   - **In Route 53**, remove any orphaned `MX`, apex `TXT` (SPF), `_dmarc` `TXT`, or ACM validation `CNAME` records. **Never delete the hosted zone or its `NS`/`SOA` records.**
-   - **In ACM (`ap-southeast-2`)**, verify `InUseBy` is `[]` and delete any orphaned certificate from the failed attempt.
-   - **In SSM (`ap-southeast-2`)**, confirm the three `/foundation/*` parameters are absent.
+3. **Update the deployed IAM trust stack.** Use the owner SSO procedure for an `UPDATE` to `InfraFoundationGitHubTrust`. The plan checks the deployed IAM template against the current source. [Trust stack instructions](github-actions.md#one-time-aws-setup)
 
-4. **Retry.** Re-run the plan/apply workflow on `main`, review the fresh `CREATE` change set, and approve apply.
+4. **Run a fresh plan.** Re-run `validate` for the current push to `main` to trigger a new plan, or use a run already started by that push. Review the fresh `CREATE` change set and follow steps 1 through 4 above. Keep the manual DNS records in place until the apply job is waiting for approval.
+
+If a later attempt creates resources before rolling back, check Route 53, ACM, and the three foundation SSM parameter names before retrying. CloudFormation can retain created DNS records and certificates. Remove only conflicting records during the next cutover and verify that any orphaned certificate is unused before deleting it. [CloudFormation deletion policies](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
