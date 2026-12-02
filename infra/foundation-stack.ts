@@ -92,6 +92,8 @@ export class InfraFoundationStack extends Stack {
       validation: acm.CertificateValidation.fromDns(hostedZone),
     });
     certificate.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    // Keep the generated template within the execution role's certificate tag allowlist.
+    Tags.of(certificate).remove('Name');
     Tags.of(certificate).add(FOUNDATION_CERTIFICATE_TAG, FOUNDATION_STACK_NAME);
 
     createFoundationParameters(this, hostedZone.hostedZoneId, config.domainName, certificate.certificateArn);
