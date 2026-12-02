@@ -212,4 +212,62 @@ describe('foundation configuration and environment resolution', () => {
       synthetic: false,
     });
   });
+
+  it('fails closed when AWS_ACCOUNT_ID or AWS_REGION is set to empty or whitespace (including alongside CDK_DEFAULT_*)', () => {
+    expect(() =>
+      resolveEnvironment(new App(), {
+        AWS_ACCOUNT_ID: '',
+        CDK_DEFAULT_ACCOUNT: '111122223333',
+        CDK_DEFAULT_REGION: 'ap-southeast-2',
+      }),
+    ).toThrow(/AWS_ACCOUNT_ID/u);
+
+    expect(() =>
+      resolveEnvironment(new App(), {
+        AWS_ACCOUNT_ID: '   ',
+      }),
+    ).toThrow(/AWS_ACCOUNT_ID/u);
+
+    expect(() =>
+      resolveEnvironment(new App(), {
+        AWS_ACCOUNT_ID: '111122223333',
+        AWS_REGION: '',
+        CDK_DEFAULT_REGION: 'ap-southeast-2',
+      }),
+    ).toThrow(/AWS_REGION/u);
+
+    expect(() =>
+      resolveEnvironment(new App(), {
+        AWS_REGION: '  ',
+      }),
+    ).toThrow(/AWS_REGION/u);
+  });
+
+  it('fails closed when CDK context account or region is empty or when AWS credentials exist without an account', () => {
+    expect(() => resolveEnvironment(new App({ context: { account: '' } }), {})).toThrow(/account/u);
+    expect(() => resolveEnvironment(new App({ context: { region: '  ' } }), {})).toThrow(/region/u);
+    expect(() =>
+      resolveEnvironment(new App(), {
+        AWS_ACCESS_KEY_ID: 'ASIAEXAMPLE000000000',
+        AWS_REGION: 'ap-southeast-2',
+      }),
+    ).toThrow(/credentials/u);
+    expect(() =>
+      resolveEnvironment(new App(), {
+        AWS_WEB_IDENTITY_TOKEN_FILE: '/tmp/token',
+      }),
+    ).toThrow(/credentials/u);
+  });
+
+  it('uses CDK_DEFAULT_ACCOUNT and CDK_DEFAULT_REGION when AWS_ACCOUNT_ID and AWS_REGION are unset', () => {
+    const resolved = resolveEnvironment(new App(), {
+      CDK_DEFAULT_ACCOUNT: '111122223333',
+      CDK_DEFAULT_REGION: 'ap-southeast-2',
+    });
+    expect(resolved).toEqual({
+      account: '111122223333',
+      region: 'ap-southeast-2',
+      synthetic: false,
+    });
+  });
 });

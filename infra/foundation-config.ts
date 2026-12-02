@@ -54,18 +54,46 @@ export function hostedZoneContextKey(account: string, region: string, domainName
 
 function contextString(app: App, key: string): string | undefined {
   const value = app.node.tryGetContext(key);
-  if (value === undefined || value === null || value === '') return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') {
     throw new Error(`CDK context "${key}" must be a string`);
   }
-  return value.trim() || undefined;
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new Error(`CDK context "${key}" is set but empty.`);
+  }
+  return trimmed;
+}
+
+function envString(env: NodeJS.ProcessEnv, key: string, rejectEmpty: boolean): string | undefined {
+  const value = env[key];
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) {
+    if (rejectEmpty) {
+      throw new Error(`${key} is set but empty. Unset it for offline synthetic synthesis, or provide a valid value.`);
+    }
+    return undefined;
+  }
+  return trimmed;
 }
 
 export function resolveEnvironment(app: App, env: NodeJS.ProcessEnv = process.env): ResolvedEnvironment {
-  const rawAccount = contextString(app, 'account') ?? env.AWS_ACCOUNT_ID?.trim() ?? env.CDK_DEFAULT_ACCOUNT?.trim();
-  const rawRegion = contextString(app, 'region') ?? env.AWS_REGION?.trim() ?? env.CDK_DEFAULT_REGION?.trim();
+  const rawAccount =
+    contextString(app, 'account') ??
+    envString(env, 'AWS_ACCOUNT_ID', true) ??
+    envString(env, 'CDK_DEFAULT_ACCOUNT', false);
+  const rawRegion =
+    contextString(app, 'region') ??
+    envString(env, 'AWS_REGION', true) ??
+    envString(env, 'CDK_DEFAULT_REGION', false);
 
   if (!rawAccount) {
+    if (env.AWS_ACCESS_KEY_ID?.trim() || env.AWS_WEB_IDENTITY_TOKEN_FILE?.trim()) {
+      throw new Error(
+        'AWS credentials are present in the environment, so offline synthetic synthesis is disabled. Set AWS_ACCOUNT_ID, CDK_DEFAULT_ACCOUNT, or -c account=...',
+      );
+    }
     const region = rawRegion ? awsRegionSchema.parse(rawRegion) : SYNTHETIC_REGION;
     return { account: SYNTHETIC_ACCOUNT, region, synthetic: true };
   }
