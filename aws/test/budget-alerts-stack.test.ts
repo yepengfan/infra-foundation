@@ -1,5 +1,5 @@
 import { App } from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
 import { BudgetAlertsStack } from '../infra/budget-alerts-stack.js';
 
@@ -43,7 +43,7 @@ describe('account-wide budget alerts stack', () => {
       Endpoint: { Ref: 'BudgetAlertEmail' },
     });
     template.hasResourceProperties('AWS::Lambda::Function', {
-      ReservedConcurrentExecutions: 1,
+      ReservedConcurrentExecutions: Match.absent(),
       Environment: {
         Variables: {
           ACCOUNT_ID: '111122223333',

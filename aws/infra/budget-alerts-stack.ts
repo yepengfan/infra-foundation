@@ -64,7 +64,6 @@ export class BudgetAlertsStack extends Stack {
       code: lambda.Code.fromAsset(fileURLToPath(new URL('../lambda/budget-alerts', import.meta.url))),
       handler: 'index.handler',
       timeout: Duration.minutes(1),
-      reservedConcurrentExecutions: 1,
       logGroup: new logs.LogGroup(this, 'EvaluatorLogs', { retention: logs.RetentionDays.ONE_MONTH }),
       environment: {
         ACCOUNT_ID: this.account,

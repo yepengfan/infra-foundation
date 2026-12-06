@@ -42,7 +42,7 @@ export function spendAlerts(history, now, renewalMonth, thresholds) {
 export async function deliverAlerts(alerts, { alreadySent, publish, recordSent }) {
   for (const alert of alerts) {
     if (await alreadySent(alert.key)) continue;
-    // Retry after a failed publish. A failure after SNS accepts the message can duplicate it.
+    // Retry after a failed publish. Overlapping runs can both publish before recording.
     await publish(alert);
     await recordSent(alert);
   }

@@ -70,8 +70,8 @@ still trigger its own month's thresholds. Billing updates and polling delay
 delivery, and charges first reported after that window may be missed. The
 first run can send an alert for any threshold already reached in that window.
 Each threshold is recorded after SNS accepts a publish to avoid repeat alerts
-on later polls. An interruption between publishing and recording can result
-in a duplicate email.
+on later polls. Overlapping invocations or an interruption between publishing
+and recording can result in a duplicate email.
 
 From `aws/`, synthesize offline with the account and region set as above.
 
