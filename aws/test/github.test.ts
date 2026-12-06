@@ -54,7 +54,7 @@ type Statement = {
   Resource?: unknown;
   Principal?: { Federated?: unknown; Service?: string };
   Condition?: {
-    StringEquals?: Record<string, string>;
+    StringEquals?: Record<string, string | string[]>;
     StringEqualsIfExists?: Record<string, string>;
     'ForAllValues:StringEquals'?: Record<string, string[]>;
   };
@@ -112,24 +112,44 @@ describe('GitHub trust stack', () => {
     const { trust } = role(name);
     const audience = 'token.actions.githubusercontent.com:aud';
     const subject = 'token.actions.githubusercontent.com:sub';
-    const expectedSubject = `${REPOSITORY_SUBJECT}:environment:${environment}`;
+    const expectedSubjects = [environment, `aws-${environment}`]
+      .map(name => `${REPOSITORY_SUBJECT}:environment:${name}`);
     expect(trust).toEqual([{
       Action: 'sts:AssumeRoleWithWebIdentity',
       Effect: 'Allow',
       Principal: { Federated: providerArn },
-      Condition: { StringEquals: { [audience]: 'sts.amazonaws.com', [subject]: expectedSubject } },
+      Condition: { StringEquals: { [audience]: 'sts.amazonaws.com', [subject]: expectedSubjects } },
     }]);
 
     // Each condition above uses exact StringEquals, so these subjects fail to match.
-    const trustedSubject = trust[0]?.Condition?.StringEquals?.[subject];
+    const trustedSubjects = trust[0]?.Condition?.StringEquals?.[subject];
     const rejectedSubjects = [
       `${REPOSITORY_SUBJECT}:environment:${otherEnvironment}`,
+      `${REPOSITORY_SUBJECT}:environment:aws-${otherEnvironment}`,
       `${REPOSITORY_SUBJECT}:environment:preview`,
       `${REPOSITORY_SUBJECT}:ref:refs/heads/main`,
       `repo:yepengfan@7143356/another-repository@222:environment:${environment}`,
       `repo:yepengfan@7143356/infra-foundation@222:environment:${environment}`,
     ];
-    expect(rejectedSubjects).not.toContain(trustedSubject);
+    expect(rejectedSubjects.filter(value => trustedSubjects?.includes(value))).toEqual([]);
+  });
+
+  it('can reproduce the legacy trust template without changing the role or other policies', () => {
+    const legacy = new GitHubTrustStack(new App(), GITHUB_TRUST_STACK_NAME, {
+      env: { account: ACCOUNT, region: REGION },
+      foundation,
+      github,
+      legacyEnvironmentTrust: true,
+    });
+    const expected = structuredClone(template.toJSON());
+    const resources = expected.Resources as Record<string, RoleResource>;
+    for (const name of [github.planRoleName, github.applyRoleName]) {
+      const condition = resources[role(name).id]!.Properties.AssumeRolePolicyDocument.Statement[0]!.Condition!;
+      const equals = condition.StringEquals!;
+      const key = 'token.actions.githubusercontent.com:sub';
+      equals[key] = (equals[key] as string[])[0]!;
+    }
+    expect(Template.fromStack(legacy).toJSON()).toEqual(expected);
   });
 
   it('lets plan create foundation change sets using only the foundation execution role', () => {
