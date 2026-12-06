@@ -22,7 +22,7 @@ For the first consolidated budget deployment, confirm the earlier opt-in `InfraF
 4. Inspect the change set against the reviewed template. For the consolidated budget rollout, expect in-place policy changes to the three named roles and additions for the deployment bucket, its TLS policy, and the evaluator boundary. Stop if any existing role shows removal or replacement. Execute the change set and wait for **UPDATE_COMPLETE**. Verify the four existing outputs, including **HostedZoneId**, and confirm termination protection is enabled.
 5. Set the recipient secret described below before the first budget deployment. In GitHub, use **Re-run all jobs** on the **Deploy AWS** run for the current main revision, or start a new **Deploy AWS** run on **main**.
 
-Repeat the console review for any future trust template change. CloudFormation uses the existing GitHub OIDC provider.
+Repeat the console review for any future trust template change. For rollout of independent approvals, let any apply already executing under the prior workflow finish before updating the trust stack. The new trust template adds conditional operations only on the AWS deployment lock object. CloudFormation uses the existing GitHub OIDC provider.
 
 ## GitHub repository setup
 
@@ -49,4 +49,6 @@ Use GitHub's default immutable OIDC subject format with the prefix in [`config/g
 
 The manifest is retained for seven days. If the revision is stale or the manifest has expired, start a fresh run on validated `main`. After the first successful budget deployment, confirm the SNS subscription from the recipient inbox. [SNS confirmation](../README.md#check-the-deployment-and-confirm-the-email)
 
-If an obsolete AWS run is still waiting for approval, reject it through **Review deployments** so the queued AWS run can plan. If apply has started, let it finish. The AWS queue then releases the next run to plan against the resulting stack. GCP-only and documentation-only commits leave an otherwise current AWS plan eligible.
+An obsolete review can stay visible in GitHub. New AWS runs can plan and obtain separate approval while it waits. Clicking an old approval fails the source checks before AWS mutation. The AWS plan and approved apply take the same conditional S3 lock only while working with CloudFormation. If an apply is already executing, the next plan waits, then checks freshness and plans against the resulting stack. GCP-only and documentation-only commits leave an otherwise current AWS plan eligible.
+
+CloudFormation names each change set for its run and attempt. Multiple pending change sets can coexist, and execution removes the other change sets for that stack. If an abandoned change set remains without a later execution, an AWS administrator can inspect and remove that specific obsolete set. If the deployment lock remains after a runner failure, an administrator must verify that its owning GitHub run and all CloudFormation operations are finished before conditionally deleting `locks/infra-foundation` by its current ETag. Start a fresh run to plan and approve the resulting state. [CloudFormation change set lifecycle](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html)

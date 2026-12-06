@@ -64,6 +64,48 @@ class DeployTest(unittest.TestCase):
         with patch.object(deploy, "command", return_value=result(data="fixture token")):
             self.deployment = deploy.Deployment()
         self.state = self.enterContext(patch.object(deploy.Deployment, "state_generation", return_value="555"))
+        self.execution = self.enterContext(patch.object(deploy.Deployment, "execution_generation", return_value="88"))
+        self.advance_execution = self.enterContext(patch.object(deploy.Deployment, "advance_execution_generation"))
+
+    def test_plan_and_apply_lock_only_while_executing_and_retry_busy_lock(self):
+        saved = {"name": "platform/deployment.lock", "generation": "777"}
+        with patch.object(deploy, "google_request", side_effect=[None, saved, b""]) as request, \
+                patch.object(deploy.time, "sleep") as sleep:
+            with self.deployment.deployment_lock("plan"):
+                self.assertEqual(request.call_count, 2)
+                sleep.assert_called_once_with(5)
+            self.assertEqual(parse_qs(urlsplit(request.call_args.args[1]).query),
+                             {"generation": ["777"], "ifGenerationMatch": ["777"]})
+            self.assertEqual(request.call_args.kwargs["method"], "DELETE")
+            self.assertEqual(parse_qs(urlsplit(request.call_args_list[0].args[1]).query)["ifGenerationMatch"], ["0"])
+
+    def test_retains_lock_if_apply_outcome_is_uncertain(self):
+        saved = {"name": "platform/deployment.lock", "generation": "777"}
+        with patch.object(deploy, "google_request", return_value=saved) as request:
+            with self.assertRaisesRegex(deploy.DeploymentError, "unknown outcome"):
+                with self.deployment.deployment_lock("apply"):
+                    self.deployment.keep_deployment_lock = True
+                    raise deploy.DeploymentError("unknown outcome")
+            request.assert_called_once()
+
+    def test_stale_approval_releases_execution_lock_without_applying(self):
+        saved = {"name": "platform/deployment.lock", "generation": "777"}
+        with patch.object(deploy, "Deployment", return_value=self.deployment), \
+                patch.object(self.deployment, "check_trust"), patch.object(self.deployment, "apply") as apply, \
+                patch.object(deploy, "google_request", side_effect=[saved, b""]) as request, \
+                patch.object(deploy, "github_gate", side_effect=[None, deploy.DeploymentError("superseded")]):
+            with self.assertRaisesRegex(deploy.DeploymentError, "superseded"):
+                deploy.main("apply")
+            apply.assert_not_called()
+            self.assertEqual(request.call_args.kwargs["method"], "DELETE")
+
+    def test_pending_approval_does_not_share_new_runs_saved_plan_identity(self):
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "43"}), \
+                patch.object(deploy, "command", return_value=result(data="fixture token")):
+            newer = deploy.Deployment()
+        self.assertEqual(self.deployment.object_name, f"plans/1234/{ENV['SOURCE_SHA']}/42/1.tfplan")
+        self.assertEqual(newer.object_name, f"plans/1234/{ENV['SOURCE_SHA']}/43/1.tfplan")
+        self.assertNotEqual(self.deployment.digest(b"plan", "555", "88"), newer.digest(b"plan", "555", "88"))
 
     def test_source_gate_checks_freshness(self):
         self.github_gate()
@@ -151,6 +193,7 @@ class DeployTest(unittest.TestCase):
         outputs = dict(line.split("=", 1) for line in Path(os.environ["GITHUB_OUTPUT"]).read_text().splitlines())
         os.environ.update(PLAN_GENERATION=outputs["generation"], PLAN_DIGEST=outputs["digest"],
                           PLAN_STATE_GENERATION=outputs["state_generation"],
+                          PLAN_EXECUTION_GENERATION=outputs["execution_generation"],
                           PLAN_TIMESTAMP=outputs["planned_at"])
         with patch.object(deploy, "tf") as terraform, patch.object(deploy, "github_gate") as gate:
             with patch.object(deploy, "google_request", return_value=data) as request:
@@ -158,12 +201,13 @@ class DeployTest(unittest.TestCase):
         query = parse_qs(urlsplit(request.call_args.args[1]).query)
         self.assertEqual(query, {"alt": ["media"], "generation": ["777"], "ifGenerationMatch": ["777"]})
         gate.assert_called_once()
+        self.advance_execution.assert_called_once_with("88")
         self.assertEqual(terraform.call_args.args,
                          ("apply", "-input=false", "-no-color", "-lock-timeout=2m", str(self.path)))
 
     def test_apply_rejects_expired_tampered_superseded_and_wrong_attempt(self):
         os.environ.update(PLAN_GENERATION="777", PLAN_STATE_GENERATION="555",
-                          PLAN_DIGEST=self.deployment.digest(self.path.read_bytes(), "555"),
+                          PLAN_EXECUTION_GENERATION="88", PLAN_DIGEST=self.deployment.digest(self.path.read_bytes(), "555", "88"),
                           PLAN_TIMESTAMP=str(int(time.time()) - deploy.MAX_PLAN_AGE - 1))
         with patch.object(deploy, "tf") as terraform, patch.object(deploy, "google_request") as request:
             with self.assertRaisesRegex(deploy.DeploymentError, "expired"):
@@ -196,13 +240,25 @@ class DeployTest(unittest.TestCase):
         self.state.side_effect = None
         self.state.return_value = "556"
         os.environ.update(PLAN_GENERATION="777", PLAN_STATE_GENERATION="555",
-                          PLAN_DIGEST=self.deployment.digest(self.path.read_bytes(), "555"),
+                          PLAN_EXECUTION_GENERATION="88", PLAN_DIGEST=self.deployment.digest(self.path.read_bytes(), "555", "88"),
                           PLAN_TIMESTAMP=str(int(time.time())))
         with patch.object(deploy, "tf") as terraform, patch.object(deploy, "github_gate"):
             with patch.object(deploy, "google_request", return_value=self.path.read_bytes()):
                 with self.assertRaisesRegex(deploy.DeploymentError, "state changed after planning"):
                     self.deployment.apply(self.path)
         self.assertEqual([call.args[0] for call in terraform.call_args_list], ["init"])
+
+    def test_intervening_apply_invalidates_approved_plan_even_with_unchanged_state(self):
+        data = self.path.read_bytes()
+        os.environ.update(PLAN_GENERATION="777", PLAN_STATE_GENERATION="555", PLAN_EXECUTION_GENERATION="88",
+                          PLAN_DIGEST=self.deployment.digest(data, "555", "88"), PLAN_TIMESTAMP=str(int(time.time())))
+        self.execution.return_value = "89"
+        with patch.object(deploy, "tf") as terraform, patch.object(deploy, "github_gate"), \
+                patch.object(deploy, "google_request", return_value=data):
+            with self.assertRaisesRegex(deploy.DeploymentError, "Another GCP apply started after planning"):
+                self.deployment.apply(self.path)
+        self.assertEqual([call.args[0] for call in terraform.call_args_list], ["init"])
+        self.advance_execution.assert_not_called()
 
     def test_trust_drift_blocks_before_any_terraform(self):
         with patch.object(deploy, "github_gate"), patch.object(deploy, "command", return_value=result()):

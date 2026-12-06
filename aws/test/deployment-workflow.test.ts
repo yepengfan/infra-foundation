@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 
 type Result = 'success' | 'failure' | 'skipped' | 'cancelled';
 type Outcome = { result: Result; outputs?: Record<string, string> };
-type Job = { if?: string; needs?: string; environment?: string; uses?: string };
+type Job = { if?: string; needs?: string; environment?: string; uses?: string; concurrency?: unknown };
 type Workflow = {
   on: { push?: { branches: string[]; paths: string[] }; pull_request?: { paths: string[] } };
   concurrency?: { group: string; 'cancel-in-progress': boolean };
@@ -106,6 +106,12 @@ describe.each([['AWS', aws, 'production'], ['GCP', gcp, 'gcp-production']] as co
     expect(simulate({ workflow, github: { ...manual, ref: 'refs/heads/feature' } })).toEqual([]);
   });
 
+  it('cannot reach deployment stages while the newer revision is still validating', () => {
+    const sourceJob = workflow.jobs['check-deployment-source']!;
+    expect(eligible(workflow.jobs, sourceJob, automatic, {}, false)).toBe(false);
+    expect(eligible(workflow.jobs, sourceJob, automatic, { 'validate-revision': { result: 'success' } }, false)).toBe(true);
+  });
+
   it.each(['failure', 'skipped', 'cancelled'] as const)('blocks a %s required gate', result => {
     expect(simulate({ workflow, github: manual, validation: result })).toEqual(throughValidation);
     expect(simulate({ workflow, validation: result })).toEqual(throughValidation);
@@ -158,10 +164,11 @@ describe('independent platform routing', () => {
     expect(['aws', 'gcp'].map(platform => match(workflow(`validate-${platform}`).on.pull_request!.paths))).toEqual(expected);
   });
 
-  it('keeps each platform in its own queue without cancelling either waiting or executing runs', () => {
-    expect(aws.concurrency?.group).toContain("'infra-foundation-production'");
-    expect(gcp.concurrency?.group).toContain("'infra-foundation-gcp-platform'");
-    expect(aws.concurrency?.['cancel-in-progress']).toBe(false);
-    expect(gcp.concurrency?.['cancel-in-progress']).toBe(false);
+  it('keeps approval waits outside any GitHub concurrency group', () => {
+    for (const workflow of [aws, gcp]) {
+      expect(workflow.concurrency).toBeUndefined();
+      expect(workflow.jobs.apply?.concurrency).toBeUndefined();
+      expect(workflow.jobs.plan?.concurrency).toBeUndefined();
+    }
   });
 });

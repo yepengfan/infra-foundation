@@ -56,7 +56,7 @@ The provider writes the whole bucket policy before reading it back. A permission
 
 ## Enable automatic planning on an existing bootstrap
 
-The reviewed provider condition accepts `push` to `main` and `workflow_dispatch` on `main` from **Deploy GCP**. For an existing dispatch-only bootstrap, have the bootstrap administrator use the existing private state to review a plan that updates the two WIF provider conditions. Verify the repository ID, workflow, revision, runner and environment restrictions before applying the reviewed bootstrap plan. This administrator rollout enables federation for automatic plans. GitHub continues to require the owner's approval in `gcp-production` before apply.
+The reviewed provider condition accepts `push` to `main` and `workflow_dispatch` on `main` from **Deploy GCP**. For an existing bootstrap, let any apply under the prior workflow finish. Have the bootstrap administrator use the existing private state to review the two WIF provider conditions and the exact-object IAM grants for `platform/deployment.lock` and `platform/execution-fence`. Verify the repository ID, workflow, revision, runner and environment restrictions before applying the reviewed bootstrap plan. GitHub continues to require the owner's approval in `gcp-production` before apply.
 
 ## Run and review
 
@@ -65,6 +65,10 @@ The reviewed provider condition accepts `push` to `main` and `workflow_dispatch`
 3. Review the **GCP platform plan** in the workflow summary. The expected first plan creates one account-wide monthly budget at AUD 1.00 with a single alert at 100% of actual spend after credits. The workflow allows an in-place budget update and skips approval for a no-op. Terraform output, account details, remote state and plan bytes stay private.
 4. Approve `gcp-production` if the proposed change is expected. Apply rechecks source and trust and reads the exact saved plan generation for this repository, commit, run and attempt. Plans expire after 24 hours, and Cloud Storage removes them through its two-day lifecycle rule. Apply verifies the state object generation, then Terraform locks the state and rejects a saved plan if its lineage or serial has changed.
 
-Reject an obsolete GCP run that is still waiting through **Review deployments** to release the queued run. Let an executing apply finish so the next run can plan against the resulting state. AWS-only and documentation-only commits leave an otherwise current GCP plan eligible. Start a fresh run after an expired or stale plan or a failed apply.
+Each apply advances the execution fence before invoking Terraform. An approved plan from before that apply needs to be regenerated even if the Terraform state generation stays the same. Retain the live fence object as part of deployment state.
+
+An obsolete GCP approval can stay visible without holding the platform lock. A newer plan saves a separate object for its repository, revision, run and attempt. An approval of the older plan fails the source checks before mutation. The GCP plan and approved apply take the same generation-conditional storage lock while executing. A new plan waits for an executing apply to finish, then checks freshness and plans against the resulting state. AWS-only and documentation-only commits leave an otherwise current GCP plan eligible.
+
+If a failed run leaves `platform/deployment.lock`, a GCP administrator must verify that the owning GitHub run and Terraform operation have ended before deleting that exact live object generation. Start a fresh run after an expired or stale plan or a failed apply. The new plan requires its own approval if there are changes.
 
 The plan identity can read the state and target budget, manage the state lock, and create saved plans. The apply identity can read saved plans and write the platform state and budget. Organization-owned billing accounts grant no budget deletion permission. The workflow verifies the bucket policies, both WIF pools, and both service accounts' direct impersonation policies. Project and organization administrators retain their inherited access.

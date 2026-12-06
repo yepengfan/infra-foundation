@@ -88,6 +88,20 @@ switch (tool) {
     break;
   }
   case 'aws':
+    if (args[0] === 's3api' && value('--key') === 'locks/infra-foundation') {
+      const etag = '"' + 'a'.repeat(32) + '"';
+      if (args[1] === 'put-object' && value('--if-none-match') === '*') {
+        if (fs.existsSync('deployment-lock')) {
+          console.error('(PreconditionFailed)');
+          process.exit(1);
+        }
+        fs.writeFileSync('deployment-lock', etag, { flag: 'wx' });
+        console.log(etag);
+      } else if (args[1] === 'delete-object' && value('--if-match') === fs.readFileSync('deployment-lock', 'utf8')) {
+        fs.unlinkSync('deployment-lock');
+      } else process.exitCode = 1;
+      break;
+    }
     switch (args[1]) {
       case 'put-object': {
         const body = value('--body');
@@ -134,7 +148,7 @@ switch (tool) {
         json({
           Status: 'CREATE_COMPLETE',
           ExecutionStatus: 'AVAILABLE',
-          Description: 'repo=123 sha=${source} run=456 operation=' + operation,
+          Description: 'repo=123 sha=${source} run=' + process.env.GITHUB_RUN_ID + ' operation=' + operation,
           StackId: 'arn:aws:cloudformation:${region}:${account}:stack/' + stack + '/test-id',
           ChangeSetId: value('--change-set-name'),
           Changes: [{ ResourceChange: { ...(fixture.budgetChange ? ${JSON.stringify(budgetChange)} : ${JSON.stringify(change)}),
@@ -186,6 +200,7 @@ beforeEach(() => {
   for (const command of ['aws', 'gh', 'git', 'npx']) {
     fs.writeFileSync(path.join(workdir, command), cli, { mode: 0o700 });
   }
+  fs.writeFileSync(path.join(workdir, 'sleep'), '#!/usr/bin/env bash\nrm deployment-lock\n', { mode: 0o700 });
 });
 
 afterEach(() => fs.rmSync(workdir, { recursive: true, force: true }));
@@ -337,6 +352,40 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
 });
 
 describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
+  it('plans and applies newer B while A waits and makes A inert', () => {
+    expect(plan().status).toBe(0);
+    const aDigest = planDigest();
+    fs.renameSync(path.join(workdir, 'plan.json'), path.join(workdir, 'a.json'));
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(false);
+    const newer = { GITHUB_RUN_ID: '457' };
+    expect(run('plan-infrastructure.sh', ['plan.json'], newer).status).toBe(0);
+    expect(run('apply-infrastructure.sh', ['plan.json'], { ...newer, PLAN_DIGEST: planDigest() }).status).toBe(0);
+    configure({ latestRun: '457' });
+    expect(run('apply-infrastructure.sh', ['a.json'], { PLAN_DIGEST: aDigest }).stderr).toContain('superseded');
+    const mutations = calls().filter(({ args }) => args[1] === 'execute-change-set');
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]?.args.join(' ')).toContain('infra-foundation-update-457-1/');
+  });
+
+  it('waits for the executing apply to release the lock before inspecting stack state', () => {
+    fs.writeFileSync(path.join(workdir, 'deployment-lock'), 'previous apply');
+    expect(plan().status).toBe(0);
+    const awsCalls = calls().filter(({ tool }) => tool === 'aws').map(({ args }) => args[1]);
+    expect(awsCalls.slice(0, 3)).toEqual(['put-object', 'put-object', 'describe-stacks']);
+    expect(awsCalls.at(-1)).toBe('delete-object');
+  });
+
+  it('requires a new plan when a prior execution invalidates the approved change set', () => {
+    expect(plan().status).toBe(0);
+    fs.writeFileSync(path.join(workdir, 'deployment-lock'), 'previous apply');
+    configure({ changeSet: { ExecutionStatus: 'OBSOLETE' } });
+    const result = apply(planDigest());
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('reviewed change set is no longer available');
+    expect(calls().some(({ args }) => args[1] === 'execute-change-set')).toBe(false);
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(false);
+  });
+
   it.each([
     ['create', 'ABSENT', 'Add'],
     ['update', 'UPDATE_COMPLETE', 'Modify'],
@@ -358,7 +407,8 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     const applied = apply(planDigest());
     expect(applied.status, applied.stderr).toBe(0);
     expect(calls().filter(({ args }) => args[1] === 'execute-change-set')).toEqual([
-      { tool: 'aws', args: ['cloudformation', 'execute-change-set', '--change-set-name', arn(operation)] },
+      { tool: 'aws', args: ['cloudformation', 'execute-change-set', '--change-set-name', arn(operation),
+        '--client-request-token', `infra-foundation-${operation}-456-1`] },
     ]);
     expect(calls().some(({ args }) => args.includes(`stack-${operation}-complete`))).toBe(true);
     expect(read('summary')).toContain('termination protection enabled');
@@ -530,7 +580,7 @@ describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () =
     configure({ stackStatus });
     const applied = run('apply-infrastructure.sh', ['plan.json'], options);
     expect(applied.status, applied.stderr).toBe(0);
-    expect(calls().filter(({ args }) => args[1] === 'execute-change-set').map(({ args }) => args.at(-1)))
+    expect(calls().filter(({ args }) => args[1] === 'execute-change-set').map(({ args }) => args[args.indexOf('--change-set-name') + 1]))
       .toEqual([`arn:aws:cloudformation:${region}:${account}:changeSet/${changeSet}`]);
     expect(applied.stdout + applied.stderr + read('summary')).not.toContain(email);
   });

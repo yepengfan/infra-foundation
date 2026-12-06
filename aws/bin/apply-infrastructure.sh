@@ -24,7 +24,9 @@ validate_template
 
 arn="arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:changeSet/$change_set"
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+trap 'release_aws_deployment_lock "$?" "$scratch"' EXIT
+acquire_aws_deployment_lock apply "$scratch"
+require_current_aws_source
 
 if ! aws cloudformation describe-change-set --change-set-name "$arn" > "$scratch/change-set.json" 2>/dev/null ||
   ! change_set_ready "$scratch/change-set.json" "$arn" "$operation"; then
@@ -40,12 +42,14 @@ fi
 
 require_current_aws_source
 
+keep_aws_deployment_lock=true
 aws cloudformation update-termination-protection --enable-termination-protection --stack-name "$stack" > /dev/null 2>&1 ||
   fail 'Could not enable termination protection. No change set was executed.'
-aws cloudformation execute-change-set --change-set-name "$arn" > /dev/null 2>&1 ||
+aws cloudformation execute-change-set --change-set-name "$arn" --client-request-token "${change_set%%/*}" > /dev/null 2>&1 ||
   fail 'CloudFormation could not execute the reviewed change set. Inspect its status before retrying.'
 aws cloudformation wait "stack-$operation-complete" --stack-name "$stack" > /dev/null 2>&1 ||
   fail 'CloudFormation did not report success. Inspect the stack events before retrying.'
+keep_aws_deployment_lock=false
 [[ "$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].EnableTerminationProtection' --output text 2>/dev/null)" == True ]] ||
   fail 'The deployment finished, but termination protection could not be verified.'
 

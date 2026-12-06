@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import re
 from string import Template
@@ -11,6 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 from urllib.parse import quote, urlencode
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -81,7 +83,7 @@ def github_gate():
                     failure)
 
 
-def google_request(token, url, message, body=None, as_json=True, *, method=None):
+def google_request(token, url, message, body=None, as_json=True, *, method=None, optional_status=None):
     request = Request(url, data=body, headers={
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/octet-stream",
@@ -89,6 +91,10 @@ def google_request(token, url, message, body=None, as_json=True, *, method=None)
     try:
         with urlopen(request, timeout=45) as response:
             data = response.read()
+    except HTTPError as error:
+        if error.code == optional_status:
+            return None
+        raise DeploymentError(message) from None
     except OSError:
         raise DeploymentError(message) from None
     return json.loads(data) if as_json else data
@@ -129,11 +135,41 @@ class Deployment:
         self.accounts = {stage: f"infra-gcp-{stage}@{self.project}.iam.gserviceaccount.com"
                          for stage in SPEC["identities"]}
         self.object_name = f"{SPEC['plan_prefix']}/{self.repo_id}/{self.sha}/{self.run}/{self.attempt}.tfplan"
+        self.keep_deployment_lock = False
         self.token = command(
             ["gcloud", "auth", "print-access-token"],
             "Could not establish a keyless Google Cloud session. Check the deployment bootstrap.",
         ).stdout.decode().strip()
         require(self.token, "Could not establish a keyless Google Cloud session.")
+
+    @contextmanager
+    def deployment_lock(self, stage):
+        name = f"{SPEC['state_prefix']}/deployment.lock"
+        bucket = self.buckets["state"]
+        query = urlencode({"uploadType": "media", "name": name, "ifGenerationMatch": "0"})
+        upload = f"https://storage.googleapis.com/upload/storage/v1/b/{bucket}/o?{query}"
+        deadline = time.monotonic() + 1200
+        while True:
+            result = google_request(self.token, upload, "Could not acquire the GCP deployment lock.",
+                                    body=f"{stage} {self.run}/{self.attempt}\n".encode(), optional_status=412)
+            if result is not None:
+                break
+            require(time.monotonic() < deadline,
+                    "The GCP deployment lock is busy. Check the executing run before retrying.")
+            time.sleep(5)
+        generation = str(result.get("generation", ""))
+        require(result.get("name") == name and re.fullmatch(r"[1-9][0-9]*", generation),
+                "Could not verify the acquired GCP deployment lock.")
+        try:
+            yield
+        finally:
+            if self.keep_deployment_lock:
+                summary("GCP deployment lock retained because the operation outcome is uncertain.")
+            else:
+                query = urlencode({"generation": generation, "ifGenerationMatch": generation})
+                google_request(self.token, f"{STATE_API}/b/{bucket}/o/{quote(name, safe='')}?{query}",
+                               "Could not release the GCP deployment lock. Check the completed run before recovery.",
+                               as_json=False, method="DELETE")
 
     def check_trust(self):
         for stage, environment in SPEC["identities"].items():
@@ -226,13 +262,35 @@ class Deployment:
         require(re.fullmatch(r"[1-9][0-9]*", generation), "Could not identify the platform state generation.")
         return generation
 
-    def digest(self, plan_bytes, state_generation):
+    def execution_generation(self):
+        name = quote(f"{SPEC['state_prefix']}/execution-fence", safe="")
+        result = google_request(self.token, f"{STATE_API}/b/{self.buckets['state']}/o/{name}?fields=generation",
+                                "Could not read the GCP execution fence.", optional_status=404)
+        if result is None:
+            return "0"
+        generation = str(result.get("generation", ""))
+        require(re.fullmatch(r"[1-9][0-9]*", generation), "Invalid GCP execution fence generation.")
+        return generation
+
+    def advance_execution_generation(self, generation):
+        name = f"{SPEC['state_prefix']}/execution-fence"
+        query = urlencode({"uploadType": "media", "name": name, "ifGenerationMatch": generation})
+        url = f"https://storage.googleapis.com/upload/storage/v1/b/{self.buckets['state']}/o?{query}"
+        saved = google_request(self.token, url, "Could not advance the GCP execution fence.",
+                               body=f"{self.run}/{self.attempt}\n".encode())
+        current = str(saved.get("generation", ""))
+        require(saved.get("name") == name and re.fullmatch(r"[1-9][0-9]*", current) and current != generation,
+                "Could not verify the GCP execution fence update.")
+
+    def digest(self, plan_bytes, state_generation, execution_generation):
         # Include the shared settings so a change between plan and approval invalidates the plan.
-        context = json.dumps([self.project, self.number, self.billing_account, self.object_name, state_generation])
+        context = json.dumps([self.project, self.number, self.billing_account, self.object_name,
+                              state_generation, execution_generation])
         return hashlib.sha256(context.encode() + b"\0" + plan_bytes).hexdigest()
 
     def plan(self, path):
         state_generation = self.state_generation()
+        execution_generation = self.execution_generation()
         self.init()
         result = tf("plan", "-input=false", "-no-color", "-lock-timeout=2m",
                     "-detailed-exitcode", f"-out={path}", success=(0, 2),
@@ -258,7 +316,7 @@ class Deployment:
             require(saved.get("name") == self.object_name and re.fullmatch(r"[1-9][0-9]*", generation),
                     "Could not bind the plan to the stored Cloud Storage generation.")
             output(has_changes="true", generation=generation, state_generation=state_generation,
-                   digest=self.digest(data, state_generation),
+                   execution_generation=execution_generation, digest=self.digest(data, state_generation, execution_generation),
                    planned_at=str(int(time.time())))
 
         plan_summary = ("No Terraform changes. No approval or apply is required." if action == "no-op"
@@ -271,9 +329,11 @@ class Deployment:
     def apply(self, path):
         generation = os.environ["PLAN_GENERATION"]
         state_generation = os.environ["PLAN_STATE_GENERATION"]
+        execution_generation = os.environ["PLAN_EXECUTION_GENERATION"]
         digest = os.environ["PLAN_DIGEST"]
         planned_at = os.environ["PLAN_TIMESTAMP"]
         require(all(re.fullmatch(r"[1-9][0-9]*", value) for value in (generation, state_generation, planned_at))
+                and re.fullmatch(r"0|[1-9][0-9]*", execution_generation)
                 and re.fullmatch(r"[a-f0-9]{64}", digest),
                 "The approved plan metadata is missing or invalid.")
         require_fresh(planned_at)
@@ -282,16 +342,21 @@ class Deployment:
         data = google_request(self.token, f"{STATE_API}/b/{self.buckets['plans']}/o/{object_name}?{query}",
                               "Could not read the plan from this run and attempt. Start a new deployment run.",
                               as_json=False)
-        require(self.digest(data, state_generation) == digest,
+        require(self.digest(data, state_generation, execution_generation) == digest,
                 "The saved plan or deployment settings changed after planning.")
         path.write_bytes(data)
         self.init()
         github_gate()
+        require(self.execution_generation() == execution_generation,
+                "Another GCP apply started after planning. Start a new run for a fresh plan and approval.")
         require(self.state_generation() == state_generation,
                 "The platform state changed after planning. Start a new run.")
         require_fresh(planned_at)
+        self.advance_execution_generation(execution_generation)
+        self.keep_deployment_lock = True
         tf("apply", "-input=false", "-no-color", "-lock-timeout=2m", str(path),
            message="The saved Terraform plan failed or became stale. Review state and start a new run.")
+        self.keep_deployment_lock = False
         print("Applied the reviewed GCP Terraform plan.")
         summary("Applied the reviewed GCP Terraform plan.")
 
@@ -357,15 +422,18 @@ def main(stage):
         return
     deployment = Deployment()
     deployment.check_trust()
+    if stage == "trust":
+        summary("The deployed GCP identities and bucket policies match the reviewed bootstrap.")
+        return
+    require(stage in {"plan", "apply"}, "Unknown deployment stage.")
     with TemporaryDirectory(prefix="gcp-deploy-", dir=os.environ["RUNNER_TEMP"]) as temp:
-        if stage == "plan":
-            deployment.plan(Path(temp) / "approved.tfplan")
-        elif stage == "apply":
-            deployment.apply(Path(temp) / "approved.tfplan")
-        elif stage == "trust":
-            summary("The deployed GCP identities and bucket policies match the reviewed bootstrap.")
-        else:
-            raise DeploymentError("Unknown deployment stage.")
+        with deployment.deployment_lock(stage):
+            github_gate()
+            path = Path(temp) / "approved.tfplan"
+            if stage == "plan":
+                deployment.plan(path)
+            else:
+                deployment.apply(path)
 
 
 if __name__ == "__main__":

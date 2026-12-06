@@ -16,6 +16,37 @@ require_current_aws_source() {
   bash "$(dirname "${BASH_SOURCE[0]}")/../../.github/scripts/deployment-source.sh" current aws
 }
 
+acquire_aws_deployment_lock() {
+  local phase=$1 directory=$2 deadline=$((SECONDS + 2100))
+  lock_bucket="infra-foundation-assets-$AWS_ACCOUNT_ID-$AWS_REGION"
+  lock_key="locks/$prefix"
+  printf '%s %s/%s %s\n' "$phase" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$(openssl rand -hex 16)" > "$directory/lock"
+  until lock_etag=$(aws s3api put-object --bucket "$lock_bucket" --key "$lock_key" \
+    --expected-bucket-owner "$AWS_ACCOUNT_ID" --if-none-match '*' --body "$directory/lock" \
+    --query ETag --output text 2> "$directory/lock.error"); do
+    grep -Eq '\((PreconditionFailed|ConditionalRequestConflict)\)' "$directory/lock.error" ||
+      fail 'Could not acquire the AWS deployment lock.'
+    (( SECONDS < deadline )) || fail 'The AWS deployment lock is busy. Check the executing run before retrying.'
+    sleep 5
+  done
+  [[ "$lock_etag" =~ ^\"[[:xdigit:]]{32}\"$ ]] || fail 'Could not verify the acquired AWS deployment lock.'
+}
+
+release_aws_deployment_lock() {
+  local status=$1 directory=$2
+  if [[ -n "${lock_etag:-}" ]]; then
+    if [[ "${keep_aws_deployment_lock:-false}" == true ]]; then
+      printf '%s\n' 'AWS deployment lock retained because the operation outcome is uncertain.' >&2
+    elif ! aws s3api delete-object --bucket "$lock_bucket" --key "$lock_key" \
+        --expected-bucket-owner "$AWS_ACCOUNT_ID" --if-match "$lock_etag" >/dev/null 2>&1; then
+      printf '%s\n' 'Could not release the AWS deployment lock. Check the completed run before recovery.' >&2
+      status=1
+    fi
+  fi
+  rm -rf "$directory"
+  return "$status"
+}
+
 sha256() {
   if command -v sha256sum > /dev/null; then
     sha256sum "$1" | cut -d' ' -f1
