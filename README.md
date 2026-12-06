@@ -16,5 +16,6 @@ Shared infrastructure for yepengfan.com, organized by platform.
 
 The AWS and GCP pipelines implement these stages independently. Platform workflow files use `<action>-<platform>.yml`, for example `validate-aws.yml` and `deploy-gcp.yml`.
 
-- **Validate AWS** runs on every pull request and push to `main` and lints all repository workflows. **Deploy AWS** starts deployment jobs after a successful push validation when the full push includes AWS changes. It also supports manual dispatch. [AWS deployment guide](aws/docs/github-actions.md)
-- **Validate GCP** runs on pull requests that change GCP files or workflows and on every push to `main`. **Deploy GCP** runs on manual dispatch from a successfully validated `main` revision. [GCP deployment guide](gcp/docs/deployment.md)
+- **CI** lints all GitHub Actions workflows on every pull request and push to `main`.
+- **Validate AWS** and **Validate GCP** run when a pull request or push to `main` changes their platform directory or its validation or deployment workflow. Changes to both platforms run both checks.
+- **Deploy AWS** runs automatically after successful validation of an AWS push to `main`. **Deploy AWS** and **Deploy GCP** can also be dispatched from `main`. A manual run validates the dispatched commit before using cloud credentials and checks that it remains the head of `main`. [AWS deployment guide](aws/docs/github-actions.md) · [GCP deployment guide](gcp/docs/deployment.md)

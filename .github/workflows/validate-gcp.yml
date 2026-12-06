@@ -6,14 +6,22 @@ on:
       - 'gcp/**'
       - '.github/workflows/deploy-gcp.yml'
       - '.github/workflows/validate-gcp.yml'
-  # Every main revision must have its own GCP validation for manual deployment.
   push:
     branches: [main]
+    paths:
+      - 'gcp/**'
+      - '.github/workflows/deploy-gcp.yml'
+      - '.github/workflows/validate-gcp.yml'
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  lint-deployment-workflows:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci.yml
+
   verify-gcp:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -25,8 +33,6 @@ jobs:
         with:
           terraform_version: 1.14.3
           terraform_wrapper: false
-      - name: Check GCP workflow definitions
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/validate-gcp.yml .github/workflows/deploy-gcp.yml
       - name: Validate Terraform and exercise deployment failures offline
         run: |
           terraform -chdir=gcp fmt -check -recursive

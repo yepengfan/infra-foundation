@@ -32,14 +32,22 @@ env:
   AWS_PAGER: ''
 
 jobs:
+  validate-dispatch:
+    # The local reusable workflow and its checkout use the dispatch SHA.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/validate-aws.yml
+
   check-deployment-source:
     name: check-deployment-source
+    needs: validate-dispatch
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      !cancelled() && (
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.validate-dispatch.result == 'success') ||
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.id == github.repository_id)
+      github.event.workflow_run.head_repository.id == github.repository_id))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -109,7 +117,6 @@ jobs:
           node-version-file: aws/.nvmrc
       - run: npm ci
       - name: Verify the source and deployment environments before AWS sign-in
-        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash bin/check-deployment-gate.sh
@@ -149,7 +156,7 @@ jobs:
         id: trust
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-          VALIDATE_RUN_ID: ${{ github.event.workflow_run.id || steps.gate.outputs.validate_run_id }}
+          VALIDATE_RUN_ID: ${{ github.event.workflow_run.id || github.run_id }}
         run: |
           bash bin/resolve-hosted-zone-context.sh
           bash bin/check-foundation.sh preflight
