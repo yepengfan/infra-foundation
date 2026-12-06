@@ -20,6 +20,13 @@ const trustTemplate = {
   ...staleTrustTemplate,
   Resources: { ...staleTrustTemplate.Resources, DeploymentBucket: { Type: 'AWS::S3::Bucket' } },
 };
+const legacyTrustTemplate = {
+  ...trustTemplate,
+  Resources: {
+    ...trustTemplate.Resources,
+    PlanRole: { Type: 'AWS::IAM::Role', Properties: { AssumeRolePolicyDocument: 'legacy subjects' } },
+  },
+};
 
 const arn = (operation: string) =>
   `arn:aws:cloudformation:${region}:${account}:changeSet/infra-foundation-${operation}-456-1/test-id`;
@@ -56,7 +63,8 @@ switch (tool) {
       console.error('private synthesis diagnostics: ${zone}');
       process.exit(1);
     }
-    fs.copyFileSync('trust-template.json', path.join(value('--output'), '${trustStack}.template.json'));
+    fs.copyFileSync(args.includes('legacyEnvironmentTrust=true') ? 'legacy-trust-template.json' : 'trust-template.json',
+      path.join(value('--output'), '${trustStack}.template.json'));
     break;
   case 'git':
     if (args[0] === 'diff') process.exitCode = fixture.samePlatformInputs ? 0 : 1;
@@ -203,6 +211,7 @@ beforeEach(() => {
   fs.copyFileSync(path.join(root, 'config/foundation.json'), path.join(workdir, 'config/foundation.json'));
   fs.writeFileSync(path.join(workdir, 'cdk.out', `${stack}.template.json`), JSON.stringify(template));
   fs.writeFileSync(path.join(workdir, 'trust-template.json'), JSON.stringify(trustTemplate));
+  fs.writeFileSync(path.join(workdir, 'legacy-trust-template.json'), JSON.stringify(legacyTrustTemplate));
   for (const command of ['aws', 'gh', 'git', 'npx']) {
     fs.writeFileSync(path.join(workdir, command), cli, { mode: 0o700 });
   }
@@ -267,9 +276,31 @@ function planDigest() {
 }
 
 describe('check-deployment-source', { timeout: 20_000 }, () => {
-  it('accepts both main-only environments and the protected production reviewer', () => {
-    const result = run('check-deployment-gate.sh');
+  it.each(['', 'aws-'])('checks and emits only the selected pair (%s)', prefix => {
+    configure({ missingEnvironment: prefix ? 'production-plan' : 'aws-production-plan' });
+    const result = run('check-deployment-gate.sh', ['--emit-environments'], { AWS_DEPLOYMENT_ENVIRONMENT_PREFIX: prefix });
     expect(result.status, result.stderr).toBe(0);
+    expect(read('output')).toBe(`plan_environment=${prefix}production-plan\napply_environment=${prefix}production\n`);
+    expect(calls().filter(({ tool, args }) => tool === 'gh' && args[1]?.includes('/environments/'))
+      .map(({ args }) => args[1]?.split('/environments/')[1])).toEqual([
+      `${prefix}production-plan`, `${prefix}production-plan/deployment-branch-policies?per_page=100`,
+      `${prefix}production`, `${prefix}production/deployment-branch-policies?per_page=100`,
+    ]);
+    expect(calls().some(({ tool }) => tool === 'aws')).toBe(false);
+  });
+
+  it.each([
+    { missingEnvironment: 'aws-production-plan' },
+    { missingEnvironment: 'aws-production' },
+    { policyName: '*' },
+    { reviewers: ['yepengfan', 'another-reviewer'] },
+    { adminBypass: true },
+  ])('rejects unsafe prefixed settings before selecting an environment (%o)', fixture => {
+    configure(fixture);
+    const result = run('check-deployment-gate.sh', ['--emit-environments'], { AWS_DEPLOYMENT_ENVIRONMENT_PREFIX: 'aws-' });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('aws-production-plan and aws-production');
+    expect(fs.existsSync(path.join(workdir, 'output'))).toBe(false);
     expect(calls().some(({ tool }) => tool === 'aws')).toBe(false);
   });
 
@@ -289,6 +320,24 @@ describe('check-deployment-source', { timeout: 20_000 }, () => {
 });
 
 describe('check-deployment-trust', { timeout: 30_000 }, () => {
+  it.each([
+    ['', trustTemplate, 'match'],
+    ['', legacyTrustTemplate, 'match'],
+    ['aws-', trustTemplate, 'match'],
+    ['aws-', legacyTrustTemplate, 'stale'],
+    ['', staleTrustTemplate, 'stale'],
+    ['aws-', staleTrustTemplate, 'stale'],
+  ] as const)('checks the exact deployed trust for prefix %s with template %j', (prefix, deployedTemplate, status) => {
+    configure({ trustTemplate: deployedTemplate });
+    const env = { AWS_DEPLOYMENT_ENVIRONMENT_PREFIX: prefix, VALIDATE_RUN_ID: '789' };
+    const result = run('check-foundation.sh', ['preflight'], env);
+    expect(result.status, result.stderr).toBe(0);
+    expect(read('output')).toBe(`trust_status=${status}\n`);
+    expect(run('check-foundation.sh', [], env).status).toBe(status === 'match' ? 0 : 1);
+    const fallback = calls().some(({ tool, args }) => tool === 'npx' && args.includes('legacyEnvironmentTrust=true'));
+    expect(fallback).toBe(prefix === '' && deployedTemplate !== trustTemplate);
+  });
+
   it('resolves context through the trust stack and compares the deployed IAM template', () => {
     const result = run('resolve-hosted-zone-context.sh');
     expect(result.status, result.stderr).toBe(0);
@@ -554,6 +603,7 @@ describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () =
     fs.mkdirSync(path.join(awsDir, 'config'));
     fs.copyFileSync(path.join(root, 'config/foundation.json'), path.join(awsDir, 'config/foundation.json'));
     fs.copyFileSync(path.join(workdir, 'trust-template.json'), path.join(awsDir, 'trust-template.json'));
+    fs.copyFileSync(path.join(workdir, 'legacy-trust-template.json'), path.join(awsDir, 'legacy-trust-template.json'));
     for (const args of [['init', '--quiet'], ['add', 'aws/lambda/budget-alerts/index.mjs']]) {
       expect(spawnSync('git', args, { cwd: checkout }).status).toBe(0);
     }
@@ -621,5 +671,17 @@ describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () =
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('production-plan');
     expect(calls().some(({ args }) => args[1] === 'create-change-set')).toBe(false);
+  });
+
+  it.each(['', 'invalid'])('requires a configured recipient in the prefixed verification even when AWS has a stored value (%j)', recipient => {
+    configure({ hasRecipient: true });
+    const result = run('plan-infrastructure.sh', ['plan.json'], {
+      AWS_DEPLOYMENT_ENVIRONMENT_PREFIX: 'aws-',
+      VERIFY_PREFIXED_ENVIRONMENTS: 'true',
+      BUDGET_ALERT_EMAIL: recipient,
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('BUDGET_ALERT_EMAIL secret in aws-production-plan');
+    expect(calls().some(({ tool }) => tool === 'aws')).toBe(false);
   });
 });

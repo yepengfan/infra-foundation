@@ -8,6 +8,13 @@ manifest=${1:?Provide the public plan output path}
 scratch=$(mktemp -d)
 trap 'release_aws_deployment_lock "$?" "$scratch"' EXIT
 
+recipient_pattern='^[^\s@]+@[^\s@]+\.[^\s@]+$'
+recipient_error="Set a valid BUDGET_ALERT_EMAIL secret in ${AWS_DEPLOYMENT_ENVIRONMENT_PREFIX:-}production-plan."
+if [[ "${VERIFY_PREFIXED_ENVIRONMENTS:-false}" == true ]]; then
+  jq -en --arg pattern "$recipient_pattern" 'env.BUDGET_ALERT_EMAIL | test($pattern)' > /dev/null 2>&1 ||
+    fail "$recipient_error"
+fi
+
 validate_template
 expected_template_digest=$(template_digest)
 acquire_aws_deployment_lock plan "$scratch"
@@ -42,12 +49,12 @@ if [[ "$operation" == update ]] && jq -e '
     {ParameterKey: "DomainRenewalMonth", ParameterValue: $month}]' > "$scratch/parameters.json"
 else
   # Only the private parameters file is passed to the AWS CLI. CloudFormation masks the parameter.
-  jq -en --arg month "$month" '
-    env.BUDGET_ALERT_EMAIL | select(test("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) |
+  jq -en --arg month "$month" --arg pattern "$recipient_pattern" '
+    env.BUDGET_ALERT_EMAIL | select(test($pattern)) |
     [{ParameterKey: "BudgetAlertEmail", ParameterValue: .},
      {ParameterKey: "DomainRenewalMonth", ParameterValue: $month}]
   ' > "$scratch/parameters.json" 2>/dev/null ||
-    fail 'Set a valid BUDGET_ALERT_EMAIL secret in production-plan before adding budget alerts.'
+    fail "$recipient_error"
 fi
 unset BUDGET_ALERT_EMAIL
 arn=$(aws cloudformation create-change-set \
@@ -71,7 +78,7 @@ if [[ "$waited" == false ]]; then
     .Status == "FAILED" and ((.StatusReason // "") |
       startswith("The submitted information didn\u0027t contain changes.") or startswith("No updates are to be performed"))
   ' "$plan" > /dev/null; then
-    printf '## Infrastructure plan\n\n%s has no changes. Approval and apply are skipped.\n' "$stack" >> "$GITHUB_STEP_SUMMARY"
+    printf '## Infrastructure plan\n\n%s has no changes.\n' "$stack" >> "$GITHUB_STEP_SUMMARY"
     echo 'has_changes=false' >> "$GITHUB_OUTPUT"
     exit 0
   fi

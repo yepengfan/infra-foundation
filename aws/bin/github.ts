@@ -20,4 +20,5 @@ new GitHubTrustStack(app, GITHUB_TRUST_STACK_NAME, {
   env,
   foundation: loadFoundationConfig(foundationConfigPath),
   github: loadGitHubConfig(env.region, githubConfigPath),
+  legacyEnvironmentTrust: app.node.tryGetContext('legacyEnvironmentTrust') === 'true',
 });
