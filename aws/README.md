@@ -41,3 +41,57 @@ GitHub Actions prepares a CloudFormation change set from `main` and waits for
 manual production approval.
 
 [Deployment workflow](docs/github-actions.md#review-and-approve-a-deployment) · [Post-deploy checks and recovery](docs/recovery.md) · [Mail record configuration](config/foundation.json)
+
+## Monthly AWS spend alerts
+
+`InfraFoundationBudgetAlerts` is a separate opt-in CDK stack. It reads monthly
+actual USD cost from an unfiltered AWS Budget, including taxes, support,
+subscriptions, upfront and recurring charges, credits, discounts, and refunds.
+Each UTC billing month has two email thresholds, inclusive of the exact amount.
+
+| Billing month | First email | Second email |
+| --- | ---: | ---: |
+| Normal | $1.00 | $1.50 |
+| Domain renewal | $19.00 | $21.00 |
+
+`DomainRenewalMonth` defaults to `12` for the expected early-December annual
+$16 domain renewal. The prior invoice month was unavailable for verification.
+Set the parameter to the actual UTC billing month (1 to 12) if it differs.
+The month selection repeats every calendar year with no annual update.
+
+[AWS Budgets notifications](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-budgets-budget-notification.html)
+offer strict greater-than and equality comparisons separately, and
+[planned limits](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-budgets-budget-budgetdata.html)
+eventually stop rotating. This stack checks the
+[AWS Budgets spend history](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_DescribeBudgetPerformanceHistory.html)
+every six hours and compares the reported actuals inclusively. It checks the
+current and immediately preceding UTC billing month, so a late charge can
+still trigger its own month's thresholds. Billing updates and polling delay
+delivery, and charges first reported after that window may be missed. The
+first run can send an alert for any threshold already reached in that window.
+Each threshold is recorded after SNS accepts a publish to avoid repeat alerts
+on later polls. An interruption between publishing and recording can result
+in a duplicate email.
+
+From `aws/`, synthesize offline with the account and region set as above.
+
+```sh
+npm run synth -- --app 'npx --no-install tsx bin/budget.ts' InfraFoundationBudgetAlerts
+```
+
+Deploy this stack separately from the foundation workflow, once per billing
+account. From a private, AWS-authenticated terminal in `aws/`, put the
+recipient address in `BUDGET_ALERT_EMAIL` using private input, then run:
+
+```sh
+npx --no-install cdk deploy --app 'npx --no-install tsx bin/budget.ts' \
+  InfraFoundationBudgetAlerts --parameters "BudgetAlertEmail=$BUDGET_ALERT_EMAIL"
+unset BUDGET_ALERT_EMAIL
+```
+
+Add `--parameters DomainRenewalMonth=...` to override December. CloudFormation
+masks `BudgetAlertEmail` in stack parameter output using `NoEcho`. Keep the
+address out of source, CDK context, and build logs. Confirm the SNS
+subscription from the recipient inbox. The evaluator waits for a confirmed
+subscription before sending or recording alerts. The endpoint is visible to
+AWS principals with read access to the SNS subscription.
