@@ -55,4 +55,5 @@ jobs:
           terraform -chdir=gcp test
           terraform -chdir=gcp/bootstrap init -backend=false -lockfile=readonly
           terraform -chdir=gcp/bootstrap validate
+          terraform -chdir=gcp/bootstrap test
           python3 -B -m unittest discover -s gcp/tests

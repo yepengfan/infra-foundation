@@ -290,13 +290,15 @@ def reviewed_budget_action(plan, billing_account):
     require(
         after["billing_account"] == billing_account
         and after["display_name"] == "Account-wide monthly spend"
-        and budget_filter["calendar_period"] == "MONTH"
+        # The provider suppresses the API's default monthly period in real plans.
+        and budget_filter.get("calendar_period") in (None, "", "MONTH")
         and budget_filter["credit_types_treatment"] == "INCLUDE_ALL_CREDITS"
         and all(not budget_filter.get(key) for key in (
             "projects", "services", "subaccounts", "resource_ancestors", "labels", "custom_period", "credit_types"
         ))
         and amount["currency_code"] == "AUD" and amount["units"] in ("1", 1)
         and amount.get("nanos") in (None, 0)
+        and not amounts[0].get("last_period_amount")
         and alert["threshold_percent"] == 1 and alert["spend_basis"] == "CURRENT_SPEND"
         and not after.get("all_updates_rule"),
         "The budget must cover the account at AUD 1.00 with the default 100% actual-spend email alert.",

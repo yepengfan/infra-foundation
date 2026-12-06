@@ -176,7 +176,7 @@ data "google_iam_policy" "buckets" {
   for_each = local.deployment.bucket_grants
 
   dynamic "binding" {
-    for_each = { for grant in each.value : "$${grant.role}/$${grant.object}" => grant }
+    for_each = each.value
     content {
       role    = google_project_iam_custom_role.deployment[binding.value.role].name
       members = [for stage in binding.value.stages : local.account[stage]]
