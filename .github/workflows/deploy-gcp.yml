@@ -1,0 +1,159 @@
+name: deploy GCP platform
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize state access across this workflow without cancelling an in-flight apply.
+# A newer dispatch supersedes a run still waiting for approval.
+concurrency:
+  group: infra-foundation-gcp-platform
+  cancel-in-progress: false
+
+env:
+  SOURCE_SHA: ${{ github.sha }}
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_PROJECT_NUMBER: ${{ secrets.GCP_PROJECT_NUMBER }}
+  TF_VAR_billing_account_id: ${{ secrets.GCP_BILLING_ACCOUNT_ID }}
+  TF_IN_AUTOMATION: 'true'
+  TF_WORKSPACE: default
+
+jobs:
+  check-deployment-source:
+    name: check-deployment-source
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the validated source and GitHub environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 gcp/scripts/deploy.py source
+
+  check-deployment-trust:
+    name: check-deployment-trust
+    needs: check-deployment-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: gcp-production-plan
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the validated source and GitHub environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 gcp/scripts/deploy.py source
+      - name: Authenticate with GCP Workload Identity Federation
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: projects/${{ secrets.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/infra-gcp-plan/providers/github
+          service_account: infra-gcp-plan@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: '548.0.0'
+      - name: Compare deployed trust with the reviewed bootstrap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 gcp/scripts/deploy.py trust
+
+  plan:
+    name: plan
+    needs: check-deployment-trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: gcp-production-plan
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      has_changes: ${{ steps.plan.outputs.has_changes }}
+      generation: ${{ steps.plan.outputs.generation }}
+      state_generation: ${{ steps.plan.outputs.state_generation }}
+      digest: ${{ steps.plan.outputs.digest }}
+      planned_at: ${{ steps.plan.outputs.planned_at }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the validated source and GitHub environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 gcp/scripts/deploy.py source
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.14.3
+          terraform_wrapper: false
+      - name: Authenticate with GCP Workload Identity Federation
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: projects/${{ secrets.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/infra-gcp-plan/providers/github
+          service_account: infra-gcp-plan@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: '548.0.0'
+      - name: Review the budget change and save the plan privately
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 gcp/scripts/deploy.py plan
+
+  apply:
+    name: apply
+    needs: plan
+    if: needs.plan.outputs.has_changes == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: gcp-production
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the validated source and GitHub environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 gcp/scripts/deploy.py source
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.14.3
+          terraform_wrapper: false
+      - name: Authenticate with GCP Workload Identity Federation
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: projects/${{ secrets.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/infra-gcp-apply/providers/github
+          service_account: infra-gcp-apply@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: '548.0.0'
+      - name: Apply the exact saved plan after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_GENERATION: ${{ needs.plan.outputs.generation }}
+          PLAN_STATE_GENERATION: ${{ needs.plan.outputs.state_generation }}
+          PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
+          PLAN_TIMESTAMP: ${{ needs.plan.outputs.planned_at }}
+        run: python3 gcp/scripts/deploy.py apply

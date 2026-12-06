@@ -1,0 +1,39 @@
+name: validate GCP platform
+
+on:
+  pull_request:
+    paths:
+      - 'gcp/**'
+      - '.github/workflows/deploy-gcp.yml'
+      - '.github/workflows/validate-gcp.yml'
+  # Every main revision must have its own GCP validation for manual deployment.
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-gcp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.14.3
+          terraform_wrapper: false
+      - name: Check GCP workflow definitions
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/validate-gcp.yml .github/workflows/deploy-gcp.yml
+      - name: Validate Terraform and exercise deployment failures offline
+        run: |
+          terraform -chdir=gcp fmt -check -recursive
+          terraform -chdir=gcp init -backend=false -lockfile=readonly
+          terraform -chdir=gcp validate
+          terraform -chdir=gcp test
+          terraform -chdir=gcp/bootstrap init -backend=false -lockfile=readonly
+          terraform -chdir=gcp/bootstrap validate
+          terraform -chdir=gcp/bootstrap test
+          python3 -B -m unittest discover -s gcp/tests
