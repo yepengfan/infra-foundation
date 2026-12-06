@@ -422,7 +422,7 @@ describe('manual budget alerts deployment', { timeout: 30_000 }, () => {
     expect(read('summary')).toContain('Normal thresholds: $2.25, $3.75');
     expect(read('summary')).toContain('Renewal thresholds: $24.40, $29.95');
     const create = calls().find(({ args }) => args[1] === 'create-change-set');
-    expect(create?.args).toContain('CAPABILITY_IAM');
+    expect(create?.args).toContain('CAPABILITY_NAMED_IAM');
     expect(create?.args).not.toContain('--resource-types');
     expect(calls().some(({ args }) => args[1] === 'execute-change-set')).toBe(false);
     expect(read('plan.json') + read('summary') + planned.stdout + planned.stderr + JSON.stringify(calls())).not.toContain(email);

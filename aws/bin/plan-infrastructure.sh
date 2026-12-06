@@ -52,7 +52,7 @@ if [[ "$target" == budget ]]; then
   fi
   unset BUDGET_ALERT_EMAIL
   # CloudFormation accepts either IAM capabilities or resource types, so AWS IAM scopes the budget plan by stack and role.
-  options=(--capabilities CAPABILITY_IAM --parameters "file://$scratch/parameters.json")
+  options=(--capabilities CAPABILITY_NAMED_IAM --parameters "file://$scratch/parameters.json")
 fi
 require_current_main
 arn=$(aws cloudformation create-change-set \

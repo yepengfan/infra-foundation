@@ -46,6 +46,11 @@ metadata reads are regional because their APIs do not support resource ARNs.
 The Lambda evaluator role has a permissions boundary for the budget, state
 table, log group and alert topic.
 
+The budget change set acknowledges its evaluator IAM resources with
+`CAPABILITY_NAMED_IAM`. CloudFormation accepts either capabilities or a resource
+type list on that request. The budget workflow uses the narrowly scoped service
+role and checks the change set against the synthesized template. [CreateChangeSet](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateChangeSet.html)
+
 ## One-time GitHub setup in the browser
 
 1. In **Settings > Environments**, verify the existing [`production-plan` and
