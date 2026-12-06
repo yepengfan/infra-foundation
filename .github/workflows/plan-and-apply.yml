@@ -13,6 +13,10 @@ concurrency:
   group: infra-foundation-production
   cancel-in-progress: false
 
+defaults:
+  run:
+    working-directory: aws
+
 env:
   SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
   AWS_PAGER: ''
@@ -59,7 +63,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .nvmrc
+          node-version-file: aws/.nvmrc
       - run: npm ci
       - name: Verify the source and deployment environments before AWS sign-in
         env:
@@ -86,7 +90,7 @@ jobs:
       - name: Require the AWS plan role
         if: steps.sign_in.outcome == 'failure'
         run: |
-          echo 'Apply the InfraFoundationGitHubTrust stack and verify its GitHub OIDC settings (docs/github-actions.md).' >&2
+          echo 'Apply the InfraFoundationGitHubTrust stack and verify its GitHub OIDC settings (aws/docs/github-actions.md).' >&2
           exit 1
       - name: Synthesize and verify the IAM foundation
         env:
@@ -136,7 +140,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .nvmrc
+          node-version-file: aws/.nvmrc
       - run: npm ci
       - name: Verify the source and deployment environments after approval
         env:

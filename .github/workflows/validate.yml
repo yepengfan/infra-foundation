@@ -1,5 +1,6 @@
 name: validate
 
+# Keep verify available on every pull request, including changes outside aws/.
 on:
   pull_request:
   push:
@@ -12,16 +13,21 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: aws
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .nvmrc
+          node-version-file: aws/.nvmrc
           cache: npm
+          cache-dependency-path: aws/package-lock.json
       - run: npm ci
       - run: npm run check
       - name: Lint GitHub Actions workflows
+        working-directory: .
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: npm run audit:ci

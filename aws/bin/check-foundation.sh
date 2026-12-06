@@ -14,6 +14,6 @@ if ! aws cloudformation get-template --stack-name InfraFoundationGitHubTrust --t
     --query TemplateBody --output json > "$scratch/deployed.json" 2>/dev/null ||
   ! jq -e --slurpfile expected "$scratch/InfraFoundationGitHubTrust.template.json" \
     '(if type == "string" then fromjson else . end) == $expected[0]' "$scratch/deployed.json" > /dev/null 2>&1; then
-  echo 'Apply the IAM foundation for this revision before planning (docs/github-actions.md).' >&2
+  echo 'Apply the IAM foundation for this revision before planning (aws/docs/github-actions.md).' >&2
   exit 1
 fi

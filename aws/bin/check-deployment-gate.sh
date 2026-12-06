@@ -22,5 +22,5 @@ environment_ready() {
 }
 
 if ! environment_ready production-plan || ! environment_ready production; then
-  fail 'Configure both deployment environments for main and set yepengfan as the sole production reviewer with administrator bypass disabled (docs/github-actions.md).'
+  fail 'Configure both deployment environments for main and set yepengfan as the sole production reviewer with administrator bypass disabled (aws/docs/github-actions.md).'
 fi
