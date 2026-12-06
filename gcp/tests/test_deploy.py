@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -239,6 +240,61 @@ class DeployTest(unittest.TestCase):
         ]):
             with self.assertRaisesRegex(deploy.DeploymentError, "federation drifted"):
                 deployment.check_trust()
+
+    def test_trust_reads_service_account_policies_with_empty_post(self):
+        deployment = self.deployment
+        routes = {}
+        for stage, environment in deploy.SPEC["identities"].items():
+            pool = f"projects/{deployment.number}/locations/global/workloadIdentityPools/infra-gcp-{stage}"
+            pool_url = f"{deploy.IAM_API}/{pool}"
+            condition = Template((deploy.BOOTSTRAP / "github-condition.cel").read_text()).substitute(
+                repository=deployment.repository, repository_id=deployment.repo_id,
+                workflow=deploy.SPEC["workflow"], environment=environment,
+            ).strip()
+            routes["GET", pool_url] = {"state": "ACTIVE"}
+            routes["GET", f"{pool_url}/providers"] = {"workloadIdentityPoolProviders": [{
+                "name": f"{pool}/providers/github",
+                "state": "ACTIVE",
+                "attributeMapping": {"google.subject": "assertion.environment"},
+                "attributeCondition": condition,
+                "oidc": {"issuerUri": deploy.SPEC["issuer"]},
+            }]}
+            account = deployment.accounts[stage].replace("@", "%40")
+            policy_url = (
+                f"{deploy.IAM_API}/projects/{deployment.project}/serviceAccounts/{account}:getIamPolicy"
+                "?options.requestedPolicyVersion=3"
+            )
+            routes["POST", policy_url] = {"bindings": [{
+                "role": "roles/iam.workloadIdentityUser",
+                "members": [f"principal://iam.googleapis.com/{pool}/subject/{environment}"],
+            }]}
+
+        for kind, name in deployment.buckets.items():
+            bucket_url = f"{deploy.STATE_API}/b/{name}"
+            routes["GET", bucket_url] = {
+                "projectNumber": deployment.number,
+                "iamConfiguration": {"publicAccessPrevention": "enforced",
+                                     "uniformBucketLevelAccess": {"enabled": True}},
+                "versioning": {"enabled": kind == "state"},
+                "lifecycle": {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 2}}]},
+            }
+            routes["GET", f"{bucket_url}/iam?optionsRequestedPolicyVersion=3"] = {"bindings": [
+                {"role": f"projects/{deployment.project}/roles/infraFoundation_{grant['role']}",
+                 "members": [f"serviceAccount:{deployment.accounts[stage]}" for stage in grant["stages"]],
+                 **deployment.object_condition(name, grant["object"])}
+                for grant in deploy.SPEC["bucket_grants"][kind]
+            ]}
+
+        def open_request(request, *, timeout):
+            self.assertIsNone(request.data)
+            route = (request.get_method(), request.full_url)
+            if route not in routes:
+                raise OSError(f"Unexpected request method or URL: {route}")
+            return io.BytesIO(json.dumps(routes.pop(route)).encode())
+
+        with patch.object(deploy, "urlopen", side_effect=open_request):
+            deployment.check_trust()
+        self.assertEqual(routes, {})
 
 
 if __name__ == "__main__":
