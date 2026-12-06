@@ -29,6 +29,8 @@ const budgetChange = { ...change, LogicalResourceId: 'Evaluator', ResourceType: 
 const email = 'private-recipient@example.com';
 
 const cli = `#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 const tool = path.basename(process.argv[1]);
@@ -41,6 +43,9 @@ const json = (value) => console.log(JSON.stringify(value));
 fs.appendFileSync('calls', JSON.stringify({ tool, args }) + '\\n');
 
 switch (tool) {
+  case 'npm':
+    json({ key: process.env.BUDGET_ASSET_KEY, version: process.env.BUDGET_ASSET_VERSION });
+    break;
   case 'npx':
     fs.copyFileSync('trust-template.json', path.join(value('--output'), '${trustStack}.template.json'));
     break;
@@ -73,6 +78,23 @@ switch (tool) {
   }
   case 'aws':
     switch (args[1]) {
+      case 'put-object': {
+        const body = value('--body');
+        if (execFileSync('unzip', ['-Z1', body], { encoding: 'utf8' }).trim() !== 'index.mjs') {
+          process.exit(1);
+        }
+        const hash = createHash('sha256').update(fs.readFileSync(body));
+        if (value('--if-none-match') !== '*' || value('--key') !== 'lambda/' + hash.copy().digest('hex') + '.zip' ||
+            hash.digest('base64') !== value('--checksum-sha256')) process.exit(1);
+        fs.writeFileSync('asset.json', JSON.stringify({ key: value('--key'), checksum: value('--checksum-sha256') }));
+        break;
+      }
+      case 'head-object': {
+        const asset = JSON.parse(fs.readFileSync('asset.json', 'utf8'));
+        if (asset.key !== value('--key') || value('--checksum-mode') !== 'ENABLED') process.exit(1);
+        json({ ChecksumSHA256: fixture.invalidChecksum ? 'wrong' : asset.checksum, VersionId: 'test-version' });
+        break;
+      }
       case 'describe-stacks':
         if (value('--stack-name') === '${trustStack}') {
           console.log(fixture.zone ?? '${zone}');
@@ -108,6 +130,10 @@ switch (tool) {
         break;
       }
       case 'get-template': {
+        if (value('--stack-name') === 'InfraFoundationBudgetDeployment') {
+          json(fs.readFileSync('config/budget-deployment.json', 'utf8'));
+          break;
+        }
         const native = value('--stack-name') === '${trustStack}'
           ? (fixture.trustTemplate ?? ${JSON.stringify(trustTemplate)})
           : (fixture.nativeTemplate ?? (budget ? ${JSON.stringify(budgetTemplate)} : ${JSON.stringify(template)}));
@@ -157,9 +183,9 @@ function calls() {
   return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Call) : [];
 }
 
-function run(script: string, args: string[] = [], overrides: Record<string, string> = {}) {
+function run(script: string, args: string[] = [], overrides: Record<string, string> = {}, cwd = workdir) {
   const result = spawnSync('bash', [path.join(root, 'bin', script), ...args], {
-    cwd: workdir,
+    cwd,
     encoding: 'utf8',
     timeout: 15_000,
     env: {
@@ -349,6 +375,35 @@ describe('manual budget alerts deployment', { timeout: 30_000 }, () => {
     expect(run('check-deployment-gate.sh', [], { ...budget, GITHUB_REF: 'refs/heads/topic' }).status).not.toBe(0);
     configure({ validation: 'failure' });
     expect(run('check-deployment-gate.sh', [], budget).status).not.toBe(0);
+  });
+
+  it('publishes a deterministic ZIP from the workflow working directory and verifies it again at apply', () => {
+    const checkout = path.join(workdir, 'checkout');
+    const awsDir = path.join(checkout, 'aws');
+    const runtime = path.join(awsDir, 'lambda', 'budget-alerts');
+    fs.mkdirSync(runtime, { recursive: true });
+    const mockBin = path.join(workdir, 'bin');
+    fs.mkdirSync(mockBin);
+    for (const command of ['aws', 'npm']) fs.writeFileSync(path.join(mockBin, command), cli, { mode: 0o700 });
+    fs.writeFileSync(path.join(runtime, 'index.mjs'), 'export function handler() {}');
+    fs.copyFileSync(path.join(workdir, 'fixture.json'), path.join(awsDir, 'fixture.json'));
+    fs.mkdirSync(path.join(awsDir, 'config'));
+    fs.copyFileSync(path.join(root, 'config/budget-deployment.json'), path.join(awsDir, 'config/budget-deployment.json'));
+    for (const args of [['init', '--quiet'], ['add', 'aws/lambda/budget-alerts/index.mjs']]) {
+      expect(spawnSync('git', args, { cwd: checkout }).status).toBe(0);
+    }
+    const tree = spawnSync('git', ['write-tree'], { cwd: checkout, encoding: 'utf8' });
+    expect(tree.status).toBe(0);
+    const options = { ...budget, SOURCE_SHA: tree.stdout.trim(), PATH: `${mockBin}:${process.env.PATH}` };
+    const plan = run('synthesize-budget-deployment.sh', ['plan'], options, awsDir);
+    expect(plan.status, plan.stderr).toBe(0);
+    const apply = run('synthesize-budget-deployment.sh', ['apply'], options, awsDir);
+    expect(apply.status, apply.stderr).toBe(0);
+    const awsCalls = fs.readFileSync(path.join(awsDir, 'calls'), 'utf8');
+    expect(awsCalls.match(/"put-object"/gu)).toHaveLength(1);
+    expect(awsCalls.match(/"head-object"/gu)).toHaveLength(2);
+    fs.writeFileSync(path.join(awsDir, 'fixture.json'), '{"invalidChecksum":true}');
+    expect(run('synthesize-budget-deployment.sh', ['apply'], options, awsDir).status).not.toBe(0);
   });
 
   it.each(['ABSENT', 'REVIEW_IN_PROGRESS', 'UPDATE_COMPLETE'])('keeps the recipient private and applies the reviewed October plan from %s', (stackStatus) => {

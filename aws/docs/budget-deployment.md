@@ -28,6 +28,13 @@ still trigger the `InfraFoundation` deployment automatically.
    revision, use **Update** on this stack, upload the new template, review the
    changes and wait for `UPDATE_COMPLETE`.
 
+If `InfraFoundationBudgetAlerts` was previously deployed from a terminal, review
+the first `UPDATE` for the switch to the versioned package and evaluator
+boundary. Keep the old Lambda package available for rollback. If CloudFormation
+cannot restore that package or the old IAM role, an administrator can resume
+rollback from the stack's **Stack actions > Continue update rollback** menu
+with a role that can restore those resources.
+
 The existing foundation OIDC roles cannot create or execute budget change sets.
 The bootstrap adds separate budget roles with the same immutable repository and
 environment subjects. The plan role creates budget change sets, can pass only

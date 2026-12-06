@@ -18,7 +18,7 @@ fi
 
 bucket="infra-foundation-budget-$AWS_ACCOUNT_ID-$AWS_REGION"
 # Archive the tracked runtime files at zip root with a constant timestamp. The asset key is stable across runs with the same code.
-TZ=UTC git archive --format=zip --mtime=2000-01-01T00:00:00Z \
+TZ=UTC git -C "$(git rev-parse --show-toplevel)" archive --format=zip --mtime=2000-01-01T00:00:00Z \
   "$SOURCE_SHA:aws/lambda/budget-alerts" > "$scratch/code.zip"
 checksum=$(openssl dgst -sha256 -binary "$scratch/code.zip" | openssl base64 -A)
 export BUDGET_ASSET_KEY="lambda/$(sha256 "$scratch/code.zip").zip"
