@@ -51,7 +51,7 @@ data "google_billing_account" "platform" {
 }
 
 resource "google_project" "platform" {
-  name            = "Platform Infrastructure"
+  name            = "InfraFoundation"
   project_id      = var.project_id
   org_id          = var.organization_id
   billing_account = data.google_billing_account.platform.id
