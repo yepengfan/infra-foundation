@@ -65,7 +65,7 @@ switch (tool) {
     const endpoint = args[1];
     if (endpoint.endsWith('/git/ref/heads/main')) {
       console.log(fixture.main ?? process.env.SOURCE_SHA);
-    } else if (args.includes('repos/yepengfan/infra-foundation/actions/workflows/validate.yml/runs')) {
+    } else if (args.includes('repos/yepengfan/infra-foundation/actions/workflows/validate-aws.yml/runs')) {
       json({ workflow_runs: [{ id: 789, head_sha: process.env.SOURCE_SHA, conclusion: fixture.validation ?? 'success' }] });
     } else if (fixture.missingEnvironment && endpoint.endsWith('/' + fixture.missingEnvironment)) {
       process.exitCode = 1;
@@ -302,7 +302,7 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
     expect(summary).toContain(`${repo}/actions/runs/789#artifacts`);
     expect(summary).toContain(`${repo}/blob/${source}/aws/docs/github-actions.md#update-the-trust-stack-in-the-aws-console`);
     expect(summary).toContain(`${repo}/actions/runs/456`);
-    expect(summary).toContain(`${repo}/actions/workflows/plan-and-apply.yml`);
+    expect(summary).toContain(`${repo}/actions/workflows/deploy-aws.yml`);
     assertSafeOutput(summary + result.stdout + result.stderr);
     expect(calls().filter(({ tool }) => tool === 'aws').map(({ args }) => args[1])).toEqual(['get-template']);
   });
@@ -436,7 +436,7 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
 describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () => {
   const dispatch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
 
-  it('requires a successful validate push on the dispatched main revision', () => {
+  it('requires a successful Validate AWS push on the dispatched main revision', () => {
     expect(run('check-deployment-gate.sh', [], dispatch).status).toBe(0);
     expect(read('output')).toBe('validate_run_id=789\n');
     expect(run('check-deployment-gate.sh', [], { ...dispatch, GITHUB_REF: 'refs/heads/topic' }).status).not.toBe(0);

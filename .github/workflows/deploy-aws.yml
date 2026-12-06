@@ -1,8 +1,8 @@
-name: plan and apply
+name: Deploy AWS
 
 on:
   workflow_run:
-    workflows: [validate]
+    workflows: [Validate AWS]
     branches: [main]
     types: [completed]
   workflow_dispatch:
@@ -45,12 +45,43 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      deploy: ${{ steps.scope.outputs.deploy }}
     steps:
+      - name: Download the originating push's AWS deployment decision
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: aws-deployment-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/aws-deployment-scope
+      - name: Decide whether to start AWS deployment jobs
+        id: scope
+        working-directory: .
+        run: |
+          deploy=true
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            deploy=$(cat "$RUNNER_TEMP/aws-deployment-scope/aws-deployment.txt")
+            if [[ "$deploy" != true && "$deploy" != false ]]; then
+              echo 'Invalid AWS deployment decision from Validate AWS.' >&2
+              exit 1
+            fi
+          fi
+          printf 'deploy=%s\n' "$deploy" >> "$GITHUB_OUTPUT"
+          if [[ "$deploy" == false ]]; then
+            printf '%s\n\n%s\n' \
+              '### AWS deployment skipped for this push' \
+              'If this push superseded a pending AWS deployment, dispatch **Deploy AWS** on the current validated **main** to deploy those changes.' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.scope.outputs.deploy == 'true'
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
       - name: Verify the source and deployment environments
+        if: steps.scope.outputs.deploy == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash bin/check-deployment-gate.sh
@@ -58,6 +89,7 @@ jobs:
   check-deployment-trust:
     name: check-deployment-trust
     needs: check-deployment-source
+    if: needs.check-deployment-source.outputs.deploy == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: production-plan

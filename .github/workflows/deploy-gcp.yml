@@ -1,4 +1,4 @@
-name: deploy GCP platform
+name: Deploy GCP
 
 on:
   workflow_dispatch:

@@ -33,5 +33,6 @@ Inspect the stack events and verify which resources remain in Route 53, ACM,
 and SSM. Confirm that `InfraFoundation` is in `ROLLBACK_COMPLETE`, disable
 termination protection on that failed stack if enabled, and delete the stack.
 Wait for deletion to finish and verify that the protected DNS records remain.
-After addressing the cause, rerun `validate` for the current push to `main`
-to generate a fresh plan. [Deployment workflow](github-actions.md#review-and-approve-a-deployment)
+After addressing the cause, dispatch **Deploy AWS** on `main` once **Validate
+AWS** has succeeded for the current revision to generate a fresh plan.
+[Deployment workflow](github-actions.md#review-and-approve-a-deployment)

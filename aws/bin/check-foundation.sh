@@ -41,14 +41,14 @@ fi
 
 if [[ "$trust_status" == stale ]]; then
   [[ "${VALIDATE_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] ||
-    fail 'Could not identify the successful validate run for the reviewed revision.'
+    fail 'Could not identify the successful Validate AWS run for the reviewed revision.'
   repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
   {
     printf '## Deployment skipped\n\n'
     printf 'The deployed InfraFoundationGitHubTrust template differs from the reviewed revision. Plan and apply were skipped.\n\n'
-    printf '1. Download **InfraFoundationGitHubTrust-template** from the [validate run for this revision](%s/actions/runs/%s#artifacts).\n' "$repo_url" "$VALIDATE_RUN_ID"
+    printf '1. Download **InfraFoundationGitHubTrust-template** from the [Validate AWS run for this revision](%s/actions/runs/%s#artifacts).\n' "$repo_url" "$VALIDATE_RUN_ID"
     printf '2. Have an AWS administrator follow the [trust stack update instructions](%s/blob/%s/aws/docs/github-actions.md#update-the-trust-stack-in-the-aws-console).\n' "$repo_url" "$SOURCE_SHA"
-    printf '3. After the stack update completes, [rerun all jobs](%s/actions/runs/%s) while this revision is current, or [start a new run on main](%s/actions/workflows/plan-and-apply.yml).\n' "$repo_url" "$GITHUB_RUN_ID" "$repo_url"
+    printf '3. After the stack update completes, [rerun all jobs](%s/actions/runs/%s) while this revision is current, or [start a new Deploy AWS run on main](%s/actions/workflows/deploy-aws.yml).\n' "$repo_url" "$GITHUB_RUN_ID" "$repo_url"
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 printf 'trust_status=%s\n' "$trust_status" >> "$GITHUB_OUTPUT"
