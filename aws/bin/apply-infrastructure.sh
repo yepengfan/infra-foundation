@@ -46,10 +46,13 @@ aws cloudformation update-termination-protection --enable-termination-protection
   fail 'Could not enable termination protection. No change set was executed.'
 keep_aws_deployment_lock=true
 # A rejection on a single request proves no earlier retry could have started execution.
-if ! AWS_MAX_ATTEMPTS=1 aws cloudformation execute-change-set --change-set-name "$arn" \
+if ! AWS_MAX_ATTEMPTS=1 AWS_CLI_ERROR_FORMAT=json aws cloudformation execute-change-set --change-set-name "$arn" \
     --client-request-token "${change_set%%/*}" >/dev/null 2> "$scratch/execute.error"; then
-  rejection=$(sed -nE 's/^An error occurred \(([[:alnum:]]+)\) when calling the ExecuteChangeSet operation:.*/\1/p' \
-    "$scratch/execute.error")
+  if ! rejection=$(jq -er '.Code | strings' "$scratch/execute.error" 2>/dev/null); then
+    # Older AWS CLI versions ignore the error format setting.
+    rejection=$(sed -nE 's/^(aws: \[ERROR\]: )?An error occurred \(([[:alnum:]]+)\) when calling the ExecuteChangeSet operation( \(reached max retries: 0\))?:.*/\2/p' \
+      "$scratch/execute.error")
+  fi
   case "$rejection" in
     InvalidChangeSetStatus|ChangeSetNotFound|ValidationError|ValidationException|InsufficientCapabilities|\
     InsufficientCapabilitiesException|AccessDenied|AccessDeniedException|ExpiredToken|ExpiredTokenException|\

@@ -371,7 +371,10 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     [{ terminationProtectionFailed: true }, false],
     [{ executeError: 'An error occurred (InvalidChangeSetStatus) when calling the ExecuteChangeSet operation: invalid' }, false],
     [{ executeError: 'An error occurred (Throttling) when calling the ExecuteChangeSet operation: rate exceeded' }, false],
+    [{ executeError: 'aws: [ERROR]: An error occurred (Throttling) when calling the ExecuteChangeSet operation (reached max retries: 0): Fixture rate exceeded' }, false],
+    [{ executeError: '{"Code":"Throttling","Message":"Fixture rate exceeded"}' }, false],
     [{ executeError: 'An error occurred (ValidationError) when calling the ExecuteChangeSet operation: stack is updating' }, false],
+    [{ executeError: 'An error occurred (Throttling) when calling the ExecuteChangeSet operation (reached max retries: 1): uncertain' }, true],
     [{ executeError: 'Connection closed before a response was received' }, true],
   ] as const)('retains the lock only when apply could have reached CloudFormation (%o)', (fixture, retained) => {
     expect(plan().status).toBe(0);
