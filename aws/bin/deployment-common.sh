@@ -5,12 +5,8 @@ fail() {
   exit 1
 }
 
-target=${DEPLOY_TARGET:-foundation}
-case "$target" in
-  foundation) stack=InfraFoundation; prefix=infra-foundation ;;
-  budget) stack=InfraFoundationBudgetAlerts; prefix=infra-foundation-budget ;;
-  *) fail 'Unknown deployment target.' ;;
-esac
+stack=InfraFoundation
+prefix=infra-foundation
 template="cdk.out/$stack.template.json"
 
 require_current_main() {
@@ -30,6 +26,20 @@ template_digest() {
   jq -cS . "$template" | sha256 -
 }
 
+validate_template() {
+  # IAM capabilities and CloudFormation ResourceTypes are mutually exclusive.
+  jq -e '
+    [
+      "AWS::Budgets::Budget", "AWS::CertificateManager::Certificate", "AWS::DynamoDB::Table",
+      "AWS::Events::Rule", "AWS::IAM::Role", "AWS::Lambda::Function", "AWS::Lambda::Permission",
+      "AWS::Logs::LogGroup", "AWS::Route53::RecordSet", "AWS::SNS::Subscription",
+      "AWS::SNS::Topic", "AWS::SSM::Parameter"
+    ] as $allowed |
+    (has("Transform") | not) and (.Resources | length > 0) and
+    all(.Resources[]; .Type as $type | $allowed | index($type) != null)
+  ' "$template" > /dev/null || fail 'The synthesized foundation template contains unsupported resources or transforms.'
+}
+
 change_set_description() {
   printf 'repo=%s sha=%s run=%s operation=%s' "$GITHUB_REPOSITORY_ID" "$SOURCE_SHA" "$GITHUB_RUN_ID" "$1"
 }
@@ -38,16 +48,13 @@ change_set_ready() {
   local plan=$1 arn=$2 operation=$3
   jq -e --arg arn "$arn" --arg description "$(change_set_description "$operation")" \
     --arg stack "arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:stack/$stack/" \
-    --arg operation "$operation" --arg target "$target" --slurpfile template "$template" '
+    --arg operation "$operation" --slurpfile template "$template" '
     .ChangeSetId == $arn and .Status == "CREATE_COMPLETE" and .ExecutionStatus == "AVAILABLE" and
     .Description == $description and (.StackId | startswith($stack)) and
-    ($target != "budget" or
-      ([.Parameters[]? | select(.ParameterKey == "DomainRenewalMonth") | .ParameterValue] ==
-        [$template[0].Parameters.DomainRenewalMonth.Default])) and
+    ([.Parameters[]? | select(.ParameterKey == "DomainRenewalMonth") | .ParameterValue] ==
+      [$template[0].Parameters.DomainRenewalMonth.Default]) and
     ((.Changes // []) | all(.ResourceChange as $r |
       $template[0].Resources[$r.LogicalResourceId].Type == $r.ResourceType and
-      ($target == "budget" or $r.ResourceType == "AWS::CertificateManager::Certificate" or
-       $r.ResourceType == "AWS::Route53::RecordSet" or $r.ResourceType == "AWS::SSM::Parameter") and
       ($r.Action == "Add" or ($operation == "update" and $r.Action == "Modify")) and
       ($r.Replacement == null or $r.Replacement == "False")))
   ' "$plan" > /dev/null

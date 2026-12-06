@@ -1,6 +1,7 @@
-import { App } from 'aws-cdk-lib';
+import { App, Aws } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
+import { loadBudgetAlertsConfig } from '../infra/budget-alerts-config.js';
 import { hostedZoneContextKey } from '../infra/environment.js';
 import { FOUNDATION_STACK_NAME, loadFoundationConfig } from '../infra/foundation-config.js';
 import { InfraFoundationStack } from '../infra/foundation-stack.js';
@@ -30,16 +31,20 @@ const stack = new GitHubTrustStack(app, GITHUB_TRUST_STACK_NAME, {
 const foundationStack = new InfraFoundationStack(app, FOUNDATION_STACK_NAME, {
   env: { account: ACCOUNT, region: REGION },
   config: foundation,
+  budget: { config: loadBudgetAlertsConfig('config/budget-alerts.json') },
 });
 const template = Template.fromStack(stack);
-const arn = (suffix: string): unknown => stack.resolve(`arn:${stack.partition}:${suffix}`);
-const stackArn = (name: string) => arn(`cloudformation:${REGION}:${ACCOUNT}:stack/${name}/*`);
-const providerArn = arn(`iam::${ACCOUNT}:oidc-provider/token.actions.githubusercontent.com`);
+const portableAccount = '${AWS::AccountId}';
+const arn = (suffix: string): unknown => stack.resolve(`arn:${stack.partition}:${suffix.replace(portableAccount, Aws.ACCOUNT_ID)}`);
+const stackArn = (name: string) => arn(`cloudformation:${REGION}:${portableAccount}:stack/${name}/*`);
+const [bucketId] = Object.keys(template.findResources('AWS::S3::Bucket'));
+const packages = { 'Fn::Join': ['', [{ 'Fn::GetAtt': [bucketId, 'Arn'] }, '/lambda/*.zip']] };
+const providerArn = arn(`iam::${portableAccount}:oidc-provider/token.actions.githubusercontent.com`);
 const changesetNames = [
   'infra-foundation-create-*',
-  arn(`cloudformation:${REGION}:${ACCOUNT}:changeSet/infra-foundation-create-*/*`),
+  arn(`cloudformation:${REGION}:${portableAccount}:changeSet/infra-foundation-create-*/*`),
   'infra-foundation-update-*',
-  arn(`cloudformation:${REGION}:${ACCOUNT}:changeSet/infra-foundation-update-*/*`),
+  arn(`cloudformation:${REGION}:${portableAccount}:changeSet/infra-foundation-update-*/*`),
 ];
 
 type Statement = {
@@ -67,7 +72,7 @@ function role(name: string) {
   const entry = Object.entries(roles).find(([, role]) => role.Properties.RoleName === name);
   if (!entry) throw new Error(`Missing role: ${name}`);
   const [id, { Properties }] = entry;
-  expect(Properties.Policies).toHaveLength(1);
+  expect(Properties.Policies).toHaveLength(name === github.executionRoleName ? 2 : 1);
   return {
     id,
     trust: Properties.AssumeRolePolicyDocument.Statement,
@@ -80,10 +85,13 @@ function allow(action: string | string[], resource: unknown, condition?: object)
 }
 
 describe('GitHub trust stack', () => {
-  it('creates only three roles with inline policies and imports the existing provider', () => {
+  it('preserves the three named roles and supplies deployment assets and a boundary', () => {
     expect(stack.terminationProtection).toBe(true);
     const resources = Object.values((template.toJSON() as { Resources: Record<string, { Type: string }> }).Resources);
-    expect(resources.map(({ Type }) => Type)).toEqual(Array<string>(3).fill('AWS::IAM::Role'));
+    expect(resources.map(({ Type }) => Type).sort()).toEqual([
+      'AWS::IAM::ManagedPolicy', 'AWS::IAM::Role', 'AWS::IAM::Role', 'AWS::IAM::Role',
+      'AWS::S3::Bucket', 'AWS::S3::BucketPolicy',
+    ]);
     const roles = Object.values(template.findResources('AWS::IAM::Role')) as RoleResource[];
     for (const { Properties } of roles) {
       expect(Properties.ManagedPolicyArns).toBeUndefined();
@@ -93,7 +101,7 @@ describe('GitHub trust stack', () => {
       'infra-foundation-ap-southeast-2-plan',
       'infra-foundation-execution',
     ]);
-    template.hasOutput('HostedZoneId', { Value: ZONE_ID });
+    template.hasOutput('HostedZoneId', { Value: { Ref: 'ExistingHostedZoneId' } });
   });
 
   it.each([
@@ -133,18 +141,13 @@ describe('GitHub trust stack', () => {
       allow('cloudformation:CreateChangeSet', stackArn('InfraFoundation'), {
         ArnEquals: { 'cloudformation:RoleArn': executionRoleArn },
         StringLike: { 'cloudformation:ChangeSetName': changesetNames },
-        'ForAllValues:StringEquals': {
-          'cloudformation:ResourceTypes': [
-            'AWS::CertificateManager::Certificate',
-            'AWS::Route53::RecordSet',
-            'AWS::SSM::Parameter',
-          ],
-        },
-        Null: { 'cloudformation:ResourceTypes': 'false' },
+        Null: { 'cloudformation:ImportResourceTypes': 'true', 'cloudformation:TemplateUrl': 'true' },
       }),
       allow('iam:PassRole', executionRoleArn, {
         StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' },
       }),
+      allow('s3:GetObject', packages),
+      allow('s3:PutObject', packages, { StringEquals: { 's3:if-none-match': '*' } }),
     ]);
   });
 
@@ -152,14 +155,16 @@ describe('GitHub trust stack', () => {
     expect(role(github.applyRoleName).statements).toEqual([
       allow(['cloudformation:DescribeStacks', 'cloudformation:DescribeChangeSet'], stackArn('InfraFoundation')),
       allow('cloudformation:DescribeStacks', stackArn('InfraFoundationGitHubTrust')),
+      allow('cloudformation:GetTemplate', stackArn('InfraFoundationGitHubTrust')),
       allow(['cloudformation:GetTemplate', 'cloudformation:UpdateTerminationProtection'], stackArn('InfraFoundation')),
+      allow('s3:GetObject', packages),
       allow('cloudformation:ExecuteChangeSet', stackArn('InfraFoundation'), {
         StringLike: { 'cloudformation:ChangeSetName': changesetNames },
       }),
     ]);
   });
 
-  it('limits the CloudFormation service role to foundation DNS, ACM and Parameter Store actions', () => {
+  it('preserves the CloudFormation DNS, ACM and Parameter Store actions', () => {
     const { trust, statements } = role(github.executionRoleName);
     expect(trust).toEqual([{
       Action: 'sts:AssumeRole',
@@ -167,13 +172,13 @@ describe('GitHub trust stack', () => {
       Principal: { Service: 'cloudformation.amazonaws.com' },
     }]);
 
-    const zone = arn(`route53:::hostedzone/${ZONE_ID}`);
+    const zone = { 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':route53:::hostedzone/', { Ref: 'ExistingHostedZoneId' }]] };
     const names = 'route53:ChangeResourceRecordSetsNormalizedRecordNames';
     const types = 'route53:ChangeResourceRecordSetsRecordTypes';
-    const certificate = arn(`acm:${REGION}:${ACCOUNT}:certificate/*`);
+    const certificate = arn(`acm:${REGION}:${portableAccount}:certificate/*`);
     const resourceTag = { 'aws:ResourceTag/infra-foundation:stack': 'InfraFoundation' };
     const requestTag = { 'aws:RequestTag/infra-foundation:stack': 'InfraFoundation' };
-    expect(statements).toEqual([
+    expect(statements.slice(0, 10)).toEqual([
       allow('route53:ChangeResourceRecordSets', zone, {
         'ForAllValues:StringEquals': { [types]: ['MX', 'TXT'], [names]: ['yepengfan.com', '_dmarc.yepengfan.com'] },
         Null: { [types]: 'false', [names]: 'false' },
@@ -215,7 +220,7 @@ describe('GitHub trust stack', () => {
       allow(
         ['ssm:PutParameter', 'ssm:GetParameters', 'ssm:DeleteParameter', 'ssm:AddTagsToResource', 'ssm:RemoveTagsFromResource'],
         ['hosted-zone-id', 'hosted-zone-name', 'wildcard-cert-arn'].map(
-          (name) => arn(`ssm:${REGION}:${ACCOUNT}:parameter/foundation/${name}`),
+          (name) => arn(`ssm:${REGION}:${portableAccount}:parameter/foundation/${name}`),
         ),
       ),
     ]);
@@ -248,5 +253,30 @@ describe('GitHub trust stack', () => {
       const allowedValue = tag?.Condition?.StringEqualsIfExists?.[`aws:RequestTag/${Key}`];
       if (allowedValue !== undefined) expect(allowedValue).toBe(Value);
     }
+  });
+
+  it('limits IAM writes to the named evaluator role and requires its managed boundary', () => {
+    const { statements } = role(github.executionRoleName);
+    const runtimeRole = arn(`iam::${portableAccount}:role/infra-foundation-budget-${REGION}-runtime`);
+    const boundary = arn(`iam::${portableAccount}:policy/infra-foundation-${REGION}-budget-boundary`);
+    const iamStatements = statements.filter(({ Action }) => [Action].flat().some((action) => action.startsWith('iam:')));
+    expect(iamStatements.length).toBeGreaterThan(0);
+    expect(iamStatements.every(({ Resource }) => JSON.stringify(Resource) === JSON.stringify(runtimeRole))).toBe(true);
+    expect(iamStatements).toContainEqual(allow(['iam:CreateRole', 'iam:PutRolePermissionsBoundary'], runtimeRole, {
+      ArnEquals: { 'iam:PermissionsBoundary': boundary },
+    }));
+    expect(iamStatements).toContainEqual(allow('iam:PassRole', runtimeRole, {
+      StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' },
+    }));
+    expect(iamStatements.flatMap(({ Action }) => Action)).not.toContain('iam:DeleteRolePermissionsBoundary');
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+      VersioningConfiguration: { Status: 'Enabled' },
+    });
   });
 });

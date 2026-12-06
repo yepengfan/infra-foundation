@@ -8,17 +8,17 @@ on:
   workflow_dispatch:
     inputs:
       renewal_month:
-        description: 'Budget alerts: UTC domain renewal billing month (1-12). Leave blank for the repository default.'
+        description: 'UTC domain renewal billing month (1-12). Leave blank for the configured default.'
         type: string
       thresholds:
-        description: 'Budget alerts: optional JSON with normalUsd and renewalUsd pairs. Leave blank for repository defaults.'
+        description: 'Optional JSON with normalUsd and renewalUsd pairs. Leave blank for the configured defaults.'
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'infra-foundation-budget-production' || 'infra-foundation-production' }}
+  group: infra-foundation-production
   cancel-in-progress: false
 
 defaults:
@@ -27,9 +27,8 @@ defaults:
 
 env:
   SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-  DEPLOY_TARGET: ${{ github.event_name == 'workflow_dispatch' && 'budget' || 'foundation' }}
-  BUDGET_RENEWAL_MONTH: ${{ inputs.renewal_month }}
-  BUDGET_THRESHOLDS: ${{ inputs.thresholds }}
+  BUDGET_RENEWAL_MONTH: ${{ inputs.renewal_month || vars.BUDGET_RENEWAL_MONTH }}
+  BUDGET_THRESHOLDS: ${{ inputs.thresholds || vars.BUDGET_THRESHOLDS }}
   AWS_PAGER: ''
 
 jobs:
@@ -102,40 +101,19 @@ jobs:
       - name: Require the AWS plan role
         if: steps.sign_in.outcome == 'failure'
         run: |
-          if [[ "$DEPLOY_TARGET" == budget ]]; then
-            echo 'Apply the budget deployment bootstrap and verify GitHub OIDC settings (aws/docs/budget-deployment.md).' >&2
-          else
-            echo 'Apply the InfraFoundationGitHubTrust stack and verify its GitHub OIDC settings (aws/docs/github-actions.md).' >&2
-          fi
+          echo 'Check the InfraFoundationGitHubTrust stack and the GitHub OIDC settings (aws/docs/github-actions.md).' >&2
           exit 1
-      - name: Synthesize and verify the IAM foundation
-        if: env.DEPLOY_TARGET == 'foundation'
+      - name: Verify trust, publish the Lambda package, and synthesize InfraFoundation privately
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-        run: |
-          bash bin/resolve-hosted-zone-context.sh
-          bash bin/check-foundation.sh
-      - name: Synthesize InfraFoundation privately
-        if: env.DEPLOY_TARGET == 'foundation'
-        env:
-          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-        run: |
-          if ! npm run synth -- --quiet > /dev/null 2>&1; then
-            echo 'InfraFoundation synthesis failed. Check the deployment settings and hosted zone context.' >&2
-            exit 1
-          fi
-      - name: Verify budget deployment access and publish the Lambda package
-        if: env.DEPLOY_TARGET == 'budget'
-        env:
-          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-        run: bash bin/synthesize-budget-deployment.sh plan
+        run: bash bin/synthesize-infrastructure.sh plan
       - name: Create the change set and write the review summary
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
           EXECUTION_ROLE: ${{ steps.settings.outputs.execution_role }}
-          BUDGET_ALERT_EMAIL: ${{ env.DEPLOY_TARGET == 'budget' && secrets.BUDGET_ALERT_EMAIL || '' }}
+          BUDGET_ALERT_EMAIL: ${{ secrets.BUDGET_ALERT_EMAIL }}
         run: bash bin/plan-infrastructure.sh "$RUNNER_TEMP/public-plan.json"
       - name: Attach the public plan manifest
         if: steps.plan.outputs.has_changes == 'true'
@@ -191,21 +169,10 @@ jobs:
           mask-aws-account-id: true
           unset-current-credentials: true
           disable-retry: true
-      - name: Synthesize InfraFoundation privately
-        if: env.DEPLOY_TARGET == 'foundation'
+      - name: Verify trust and the Lambda package, and synthesize InfraFoundation privately
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-        run: |
-          bash bin/resolve-hosted-zone-context.sh
-          if ! npm run synth -- --quiet > /dev/null 2>&1; then
-            echo 'InfraFoundation synthesis failed. Check the deployment settings and hosted zone context.' >&2
-            exit 1
-          fi
-      - name: Verify the published Lambda package and synthesize budget alerts privately
-        if: env.DEPLOY_TARGET == 'budget'
-        env:
-          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-        run: bash bin/synthesize-budget-deployment.sh apply
+        run: bash bin/synthesize-infrastructure.sh apply
       - name: Execute the exact reviewed change set
         env:
           GH_TOKEN: ${{ github.token }}

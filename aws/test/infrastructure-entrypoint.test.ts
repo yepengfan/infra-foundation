@@ -63,8 +63,8 @@ function writeCdkProject(workDir: string, entrypoint: string, includeHostedZoneC
 }
 
 describe.each([
-  { entrypoint: 'infrastructure.ts', stackName: FOUNDATION_STACK_NAME, resourceCount: 7 },
-  { entrypoint: 'github.ts', stackName: GITHUB_TRUST_STACK_NAME, resourceCount: 3 },
+  { entrypoint: 'infrastructure.ts', stackName: FOUNDATION_STACK_NAME, resourceCount: 16 },
+  { entrypoint: 'github.ts', stackName: GITHUB_TRUST_STACK_NAME, resourceCount: 6 },
 ])('CDK entrypoint $entrypoint', { timeout: 60_000 }, ({ entrypoint, stackName, resourceCount }) => {
   it('synthesizes the stack offline with explicit account, region, and zone context', () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-synth-'));
@@ -105,7 +105,7 @@ describe.each([
     }
   });
 
-  it.each([
+  it.each(([
     ['missing account', {}, true, /Set AWS_ACCOUNT_ID/u],
     [
       'empty AWS_ACCOUNT_ID alongside CDK_DEFAULT_ACCOUNT',
@@ -126,7 +126,9 @@ describe.each([
       false,
       /Context lookups have been disabled/u,
     ],
-  ])('fails closed during synth on %s', (_label, envOverrides, includeHostedZoneContext, expectedError) => {
+  ] satisfies [string, Record<string, string>, boolean, RegExp][]).filter(
+    ([, , hasContext]) => hasContext || entrypoint === 'infrastructure.ts',
+  ))('fails closed during synth on %s', (_label, envOverrides, includeHostedZoneContext, expectedError) => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-fail-'));
     try {
       writeCdkProject(workDir, entrypoint, includeHostedZoneContext);
@@ -159,12 +161,12 @@ it('requires an explicit region for GitHub trust even when CDK supplies a defaul
   }
 }, 60_000);
 
-it('loads and validates an external threshold file through the budget CDK entrypoint', () => {
+it('loads and validates an external threshold file through the InfraFoundation CDK entrypoint', () => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-budget-'));
   const configPath = path.join(workDir, 'thresholds.json');
   const outDir = path.join(workDir, 'cdk.out');
   try {
-    writeCdkProject(workDir, 'budget.ts', false);
+    writeCdkProject(workDir, 'infrastructure.ts', true);
     const synthesize = () => spawnSync(
       CDK_BIN, ['synth', '--no-lookups', '--quiet', '--output', outDir],
       {
@@ -181,7 +183,7 @@ it('loads and validates an external threshold file through the budget CDK entryp
     fs.writeFileSync(configPath, JSON.stringify({ normalUsd: ['2.25', '3.75'], renewalUsd: ['24.40', '29.95'] }));
     const result = synthesize();
     expect(result.status, result.stderr).toBe(0);
-    const template = JSON.parse(fs.readFileSync(path.join(outDir, 'InfraFoundationBudgetAlerts.template.json'), 'utf8')) as {
+    const template = JSON.parse(fs.readFileSync(path.join(outDir, 'InfraFoundation.template.json'), 'utf8')) as {
       Resources: Record<string, { Type: string; Properties: unknown }>;
     };
     const resources = Object.values(template.Resources);

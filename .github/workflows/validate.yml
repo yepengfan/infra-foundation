@@ -27,6 +27,17 @@ jobs:
           cache-dependency-path: aws/package-lock.json
       - run: npm ci
       - run: npm run check
+      - name: Synthesize the console trust template
+        run: >-
+          npm run synth -- InfraFoundationGitHubTrust --app 'npx --no-install tsx bin/github.ts'
+          -c account=000000000000 -c region=ap-southeast-2 --quiet
+      - name: Attach the console trust template
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: InfraFoundationGitHubTrust-template
+          path: aws/cdk.out/InfraFoundationGitHubTrust.template.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Lint GitHub Actions workflows
         working-directory: .
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12

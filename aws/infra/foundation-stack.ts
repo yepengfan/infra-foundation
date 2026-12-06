@@ -3,11 +3,13 @@ import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import type { Construct } from 'constructs';
+import { BudgetAlerts, type BudgetAlertsProps } from './budget-alerts.js';
 import { FOUNDATION_CERTIFICATE_TAG, FOUNDATION_SSM_PARAMETERS, FOUNDATION_STACK_NAME, type FoundationConfig } from './foundation-config.js';
 
 export interface InfraFoundationStackProps {
   env: NonNullable<StackProps['env']>;
   config: FoundationConfig;
+  budget: BudgetAlertsProps;
 }
 
 function createRetainedMailRecords(scope: Construct, zone: route53.IHostedZone, config: FoundationConfig): void {
@@ -65,16 +67,15 @@ function createFoundationParameters(
 }
 
 /**
- * Long-lived shared DNS, ACM certificate, and SSM foundation stack.
- * Uses only native asset-free CloudFormation resources and retains DNS records
- * and the certificate on deletion or replacement.
+ * Shared DNS, ACM certificate, SSM parameters, and monthly spend alerts.
+ * Retains DNS records and the certificate on deletion or replacement.
  */
 export class InfraFoundationStack extends Stack {
   constructor(scope: Construct, id: string, props: InfraFoundationStackProps) {
     super(scope, id, {
       env: props.env,
       terminationProtection: true,
-      // Native CloudFormation receives this asset-free template directly without CDK bootstrap.
+      // The deployment workflow supplies the versioned Lambda asset directly.
       synthesizer: new DefaultStackSynthesizer({ generateBootstrapVersionRule: false }),
       description: 'Shared DNS mail records, apex and wildcard ACM certificate, and SSM foundation parameters',
     });
@@ -97,5 +98,6 @@ export class InfraFoundationStack extends Stack {
     Tags.of(certificate).add(FOUNDATION_CERTIFICATE_TAG, FOUNDATION_STACK_NAME);
 
     createFoundationParameters(this, hostedZone.hostedZoneId, config.domainName, certificate.certificateArn);
+    new BudgetAlerts(this, 'BudgetAlerts', props.budget);
   }
 }
