@@ -11,17 +11,16 @@ const account = '111122223333';
 const region = 'ap-southeast-2';
 const zone = 'Z0123456789ABCDEFGH';
 const stack = 'InfraFoundation';
-const budgetStack = 'InfraFoundationBudgetAlerts';
 const trustStack = 'InfraFoundationGitHubTrust';
-const template = { Resources: { Mail: { Type: 'AWS::Route53::RecordSet', Properties: { HostedZoneId: zone } } } };
 const trustTemplate = { Outputs: { HostedZoneId: { Value: zone } } };
 
 const arn = (operation: string) =>
   `arn:aws:cloudformation:${region}:${account}:changeSet/infra-foundation-${operation}-456-1/test-id`;
 const change = { Action: 'Modify', LogicalResourceId: 'Mail', ResourceType: 'AWS::Route53::RecordSet', Replacement: 'False' };
-const budgetTemplate = {
+const template = {
   Parameters: { DomainRenewalMonth: { Default: '10' }, BudgetAlertEmail: { NoEcho: true } },
-  Resources: { Evaluator: { Type: 'AWS::Lambda::Function', Properties: {
+  Resources: { Mail: { Type: 'AWS::Route53::RecordSet', Properties: { HostedZoneId: zone } }, Evaluator: { Type: 'AWS::Lambda::Function', Properties: {
+    Code: { S3ObjectVersion: 'test-version' },
     Environment: { Variables: { NORMAL_THRESHOLDS_CENTS: '225,375', RENEWAL_THRESHOLDS_CENTS: '2440,2995' } },
   } } },
 };
@@ -36,8 +35,7 @@ import path from 'node:path';
 const tool = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
 const fixture = JSON.parse(fs.readFileSync('fixture.json', 'utf8'));
-const budget = process.env.DEPLOY_TARGET === 'budget';
-const stack = budget ? '${budgetStack}' : '${stack}';
+const stack = '${stack}';
 const value = (flag) => args[args.indexOf(flag) + 1];
 const json = (value) => console.log(JSON.stringify(value));
 fs.appendFileSync('calls', JSON.stringify({ tool, args }) + '\\n');
@@ -84,15 +82,17 @@ switch (tool) {
           process.exit(1);
         }
         const hash = createHash('sha256').update(fs.readFileSync(body));
-        if (value('--if-none-match') !== '*' || value('--key') !== 'lambda/' + hash.copy().digest('hex') + '.zip' ||
+        if (value('--expected-bucket-owner') !== '${account}' || value('--if-none-match') !== '*' ||
+            value('--key') !== 'lambda/' + hash.copy().digest('hex') + '.zip' ||
             hash.digest('base64') !== value('--checksum-sha256')) process.exit(1);
         fs.writeFileSync('asset.json', JSON.stringify({ key: value('--key'), checksum: value('--checksum-sha256') }));
         break;
       }
       case 'head-object': {
         const asset = JSON.parse(fs.readFileSync('asset.json', 'utf8'));
-        if (asset.key !== value('--key') || value('--checksum-mode') !== 'ENABLED') process.exit(1);
-        json({ ChecksumSHA256: fixture.invalidChecksum ? 'wrong' : asset.checksum, VersionId: 'test-version' });
+        if (asset.key !== value('--key') || value('--checksum-mode') !== 'ENABLED' ||
+            value('--expected-bucket-owner') !== '${account}') process.exit(1);
+        json({ ChecksumSHA256: fixture.invalidChecksum ? 'wrong' : asset.checksum, VersionId: fixture.version ?? 'test-version' });
         break;
       }
       case 'describe-stacks':
@@ -104,13 +104,14 @@ switch (tool) {
           console.error('(ValidationError): Stack with id ' + stack + ' does not exist');
           process.exitCode = 1;
         } else {
-          json({ Stacks: [{ StackStatus: fixture.stackStatus ?? 'UPDATE_COMPLETE' }] });
+          json({ Stacks: [{ StackStatus: fixture.stackStatus ?? 'UPDATE_COMPLETE', Parameters: fixture.hasRecipient
+            ? [{ ParameterKey: 'BudgetAlertEmail', ParameterValue: '****' }] : [] }] });
         }
         break;
       case 'create-change-set':
-        if (budget) {
-          fs.copyFileSync(value('--parameters').slice(7), 'submitted-parameters.json');
-        }
+        const parameters = value('--parameters').slice(7);
+        if ((fs.statSync(parameters).mode & 0o777) !== 0o600) process.exit(1);
+        fs.copyFileSync(parameters, 'submitted-parameters.json');
         console.log('arn:aws:cloudformation:${region}:${account}:changeSet/' + value('--change-set-name') + '/test-id');
         break;
       case 'describe-change-set': {
@@ -121,22 +122,18 @@ switch (tool) {
           Description: 'repo=123 sha=${source} run=456 operation=' + operation,
           StackId: 'arn:aws:cloudformation:${region}:${account}:stack/' + stack + '/test-id',
           ChangeSetId: value('--change-set-name'),
-          Changes: [{ ResourceChange: { ...(budget ? ${JSON.stringify(budgetChange)} : ${JSON.stringify(change)}),
+          Changes: [{ ResourceChange: { ...(fixture.budgetChange ? ${JSON.stringify(budgetChange)} : ${JSON.stringify(change)}),
             Action: operation === 'create' ? 'Add' : 'Modify' } }],
-          ...(budget ? { Parameters: [{ ParameterKey: 'DomainRenewalMonth', ParameterValue: fixture.month ?? '10' },
-            { ParameterKey: 'BudgetAlertEmail', ParameterValue: '${email}' }] } : {}),
+          Parameters: [{ ParameterKey: 'DomainRenewalMonth', ParameterValue: fixture.month ?? '10' },
+            { ParameterKey: 'BudgetAlertEmail', ParameterValue: '${email}' }],
           ...fixture.changeSet,
         });
         break;
       }
       case 'get-template': {
-        if (value('--stack-name') === 'InfraFoundationBudgetDeployment') {
-          json(fs.readFileSync('config/budget-deployment.json', 'utf8'));
-          break;
-        }
         const native = value('--stack-name') === '${trustStack}'
           ? (fixture.trustTemplate ?? ${JSON.stringify(trustTemplate)})
-          : (fixture.nativeTemplate ?? (budget ? ${JSON.stringify(budgetTemplate)} : ${JSON.stringify(template)}));
+          : (fixture.nativeTemplate ?? ${JSON.stringify(template)});
         json(JSON.stringify(native));
         break;
       }
@@ -165,7 +162,6 @@ beforeEach(() => {
   fs.mkdirSync(path.join(workdir, 'config'));
   fs.copyFileSync(path.join(root, 'config/foundation.json'), path.join(workdir, 'config/foundation.json'));
   fs.writeFileSync(path.join(workdir, 'cdk.out', `${stack}.template.json`), JSON.stringify(template));
-  fs.writeFileSync(path.join(workdir, 'cdk.out', `${budgetStack}.template.json`), JSON.stringify(budgetTemplate));
   fs.writeFileSync(path.join(workdir, 'trust-template.json'), JSON.stringify(trustTemplate));
   for (const command of ['aws', 'gh', 'git', 'npx']) {
     fs.writeFileSync(path.join(workdir, command), cli, { mode: 0o700 });
@@ -195,6 +191,7 @@ function run(script: string, args: string[] = [], overrides: Record<string, stri
       AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
       AWS_ACCOUNT_ID: account,
       AWS_REGION: region,
+      BUDGET_ALERT_EMAIL: email,
       EXECUTION_ROLE: `arn:aws:iam::${account}:role/infra-foundation-execution`,
       SOURCE_SHA: source,
       GITHUB_ACTIONS: 'true',
@@ -321,6 +318,13 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     expect(calls().map(({ args }) => args[1])).not.toContain('create-change-set');
   });
 
+  it('rejects unsupported resource types before contacting AWS', () => {
+    const unexpected = { ...template, Resources: { ...template.Resources, Bucket: { Type: 'AWS::S3::Bucket' } } };
+    fs.writeFileSync(path.join(workdir, 'cdk.out', `${stack}.template.json`), JSON.stringify(unexpected));
+    expect(plan().stderr).toContain('unsupported resources or transforms');
+    expect(calls()).toEqual([]);
+  });
+
   it.each([
     { ...change, Action: 'Remove' },
     { ...change, Replacement: 'Conditional' },
@@ -356,9 +360,11 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     expect(calls().map(({ args }) => args[1])).not.toContain('execute-change-set');
   });
 
-  it('rejects a plan whose locally synthesized template changed before contacting AWS', () => {
+  it('rejects a different Lambda package version before contacting AWS', () => {
     expect(plan().status).toBe(0);
-    fs.writeFileSync(path.join(workdir, 'cdk.out', `${stack}.template.json`), '{"Resources":{}}');
+    const changed = structuredClone(template);
+    changed.Resources.Evaluator.Properties.Code.S3ObjectVersion = 'another-version';
+    fs.writeFileSync(path.join(workdir, 'cdk.out', `${stack}.template.json`), JSON.stringify(changed));
     const originalCalls = calls();
     const result = apply(planDigest());
     expect(result.status).not.toBe(0);
@@ -367,14 +373,14 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
   });
 });
 
-describe('manual budget alerts deployment', { timeout: 30_000 }, () => {
-  const budget = { DEPLOY_TARGET: 'budget', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
+describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () => {
+  const dispatch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
 
   it('requires a successful validate push on the dispatched main revision', () => {
-    expect(run('check-deployment-gate.sh', [], budget).status).toBe(0);
-    expect(run('check-deployment-gate.sh', [], { ...budget, GITHUB_REF: 'refs/heads/topic' }).status).not.toBe(0);
+    expect(run('check-deployment-gate.sh', [], dispatch).status).toBe(0);
+    expect(run('check-deployment-gate.sh', [], { ...dispatch, GITHUB_REF: 'refs/heads/topic' }).status).not.toBe(0);
     configure({ validation: 'failure' });
-    expect(run('check-deployment-gate.sh', [], budget).status).not.toBe(0);
+    expect(run('check-deployment-gate.sh', [], dispatch).status).not.toBe(0);
   });
 
   it('publishes a deterministic ZIP from the workflow working directory and verifies it again at apply', () => {
@@ -384,40 +390,50 @@ describe('manual budget alerts deployment', { timeout: 30_000 }, () => {
     fs.mkdirSync(runtime, { recursive: true });
     const mockBin = path.join(workdir, 'bin');
     fs.mkdirSync(mockBin);
-    for (const command of ['aws', 'npm']) fs.writeFileSync(path.join(mockBin, command), cli, { mode: 0o700 });
+    for (const command of ['aws', 'npx', 'npm']) fs.writeFileSync(path.join(mockBin, command), cli, { mode: 0o700 });
     fs.writeFileSync(path.join(runtime, 'index.mjs'), 'export function handler() {}');
     fs.copyFileSync(path.join(workdir, 'fixture.json'), path.join(awsDir, 'fixture.json'));
     fs.mkdirSync(path.join(awsDir, 'config'));
-    fs.copyFileSync(path.join(root, 'config/budget-deployment.json'), path.join(awsDir, 'config/budget-deployment.json'));
+    fs.copyFileSync(path.join(root, 'config/foundation.json'), path.join(awsDir, 'config/foundation.json'));
+    fs.copyFileSync(path.join(workdir, 'trust-template.json'), path.join(awsDir, 'trust-template.json'));
     for (const args of [['init', '--quiet'], ['add', 'aws/lambda/budget-alerts/index.mjs']]) {
       expect(spawnSync('git', args, { cwd: checkout }).status).toBe(0);
     }
     const tree = spawnSync('git', ['write-tree'], { cwd: checkout, encoding: 'utf8' });
     expect(tree.status).toBe(0);
-    const options = { ...budget, SOURCE_SHA: tree.stdout.trim(), PATH: `${mockBin}:${process.env.PATH}` };
-    const plan = run('synthesize-budget-deployment.sh', ['plan'], options, awsDir);
+    const options = { SOURCE_SHA: tree.stdout.trim(), PATH: `${mockBin}:${process.env.PATH}` };
+    fs.writeFileSync(path.join(awsDir, 'fixture.json'), '{"trustTemplate":{"Resources":{}}}');
+    expect(run('synthesize-infrastructure.sh', ['plan'], options, awsDir).status).not.toBe(0);
+    expect(fs.readFileSync(path.join(awsDir, 'calls'), 'utf8')).not.toContain('put-object');
+    fs.writeFileSync(path.join(awsDir, 'fixture.json'), '{}');
+    const plan = run('synthesize-infrastructure.sh', ['plan'], options, awsDir);
     expect(plan.status, plan.stderr).toBe(0);
-    const apply = run('synthesize-budget-deployment.sh', ['apply'], options, awsDir);
+    const apply = run('synthesize-infrastructure.sh', ['apply'], options, awsDir);
     expect(apply.status, apply.stderr).toBe(0);
     const awsCalls = fs.readFileSync(path.join(awsDir, 'calls'), 'utf8');
     expect(awsCalls.match(/"put-object"/gu)).toHaveLength(1);
     expect(awsCalls.match(/"head-object"/gu)).toHaveLength(2);
     fs.writeFileSync(path.join(awsDir, 'fixture.json'), '{"invalidChecksum":true}');
-    expect(run('synthesize-budget-deployment.sh', ['apply'], options, awsDir).status).not.toBe(0);
+    expect(run('synthesize-infrastructure.sh', ['apply'], options, awsDir).status).not.toBe(0);
   });
 
-  it.each(['ABSENT', 'REVIEW_IN_PROGRESS', 'UPDATE_COMPLETE'])('keeps the recipient private and applies the reviewed October plan from %s', (stackStatus) => {
-    configure({ stackStatus });
+  it.each([
+    ['ABSENT', false],
+    ['REVIEW_IN_PROGRESS', false],
+    ['UPDATE_COMPLETE', false],
+    ['UPDATE_COMPLETE', true],
+  ])('keeps the recipient private from %s with existing recipient %s', (stackStatus, hasRecipient) => {
+    configure({ stackStatus, hasRecipient, budgetChange: true });
     const operation = stackStatus === 'UPDATE_COMPLETE' ? 'update' : 'create';
-    const planned = run('plan-infrastructure.sh', ['plan.json'], { ...budget, BUDGET_ALERT_EMAIL: email });
+    const planned = run('plan-infrastructure.sh', ['plan.json'], { BUDGET_ALERT_EMAIL: hasRecipient ? '' : email });
     expect(planned.status, planned.stderr).toBe(0);
     expect(read('output')).toContain(`plan_digest=${planDigest()}`);
     expect(JSON.parse(read('submitted-parameters.json'))).toEqual([
-      { ParameterKey: 'BudgetAlertEmail', ...(operation === 'create' ? { ParameterValue: email } : { UsePreviousValue: true }) },
+      { ParameterKey: 'BudgetAlertEmail', ...(hasRecipient ? { UsePreviousValue: true } : { ParameterValue: email }) },
       { ParameterKey: 'DomainRenewalMonth', ParameterValue: '10' },
     ]);
-    const changeSet = `infra-foundation-budget-${operation}-456-1/test-id`;
-    expect(JSON.parse(read('plan.json'))).toMatchObject({ stack: budgetStack, operation, changeSet });
+    const changeSet = `infra-foundation-${operation}-456-1/test-id`;
+    expect(JSON.parse(read('plan.json'))).toMatchObject({ stack, operation, changeSet });
     expect(read('summary')).toContain('UTC renewal month: 10');
     expect(read('summary')).toContain('Normal thresholds: $2.25, $3.75');
     expect(read('summary')).toContain('Renewal thresholds: $24.40, $29.95');
@@ -428,7 +444,7 @@ describe('manual budget alerts deployment', { timeout: 30_000 }, () => {
     expect(read('plan.json') + read('summary') + planned.stdout + planned.stderr + JSON.stringify(calls())).not.toContain(email);
 
     configure({ stackStatus, month: '11' });
-    const options = { ...budget, PLAN_DIGEST: planDigest() };
+    const options = { PLAN_DIGEST: planDigest() };
     expect(run('apply-infrastructure.sh', ['plan.json'], options).status).not.toBe(0);
     expect(calls().some(({ args }) => args[1] === 'execute-change-set')).toBe(false);
 
@@ -440,9 +456,8 @@ describe('manual budget alerts deployment', { timeout: 30_000 }, () => {
     expect(applied.stdout + applied.stderr + read('summary')).not.toContain(email);
   });
 
-  it('refuses to submit a create without a recipient', () => {
-    configure({ stackStatus: 'ABSENT' });
-    const result = run('plan-infrastructure.sh', ['plan.json'], budget);
+  it('refuses the first update without a recipient', () => {
+    const result = run('plan-infrastructure.sh', ['plan.json'], { BUDGET_ALERT_EMAIL: '' });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('production-plan');
     expect(calls().some(({ args }) => args[1] === 'create-change-set')).toBe(false);

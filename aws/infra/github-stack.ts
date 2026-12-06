@@ -1,7 +1,8 @@
-import { CfnOutput, DefaultStackSynthesizer, Stack } from 'aws-cdk-lib';
+import { Aws, CfnOutput, CfnParameter, DefaultStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as s3 from 'aws-cdk-lib/aws-s3';
 import type { Construct } from 'constructs';
+import { budgetAssetBucketName, budgetExecutionPermissions, budgetResources, evaluatorPermissions } from './budget-deployment.js';
 import type { TargetEnvironment } from './environment.js';
 import { FOUNDATION_CERTIFICATE_TAG, FOUNDATION_SSM_PARAMETERS, FOUNDATION_STACK_NAME, type FoundationConfig } from './foundation-config.js';
 import type { GitHubConfig } from './github-config.js';
@@ -11,12 +12,6 @@ export const GITHUB_TRUST_STACK_NAME = 'InfraFoundationGitHubTrust';
 const GITHUB_OIDC_HOST = 'token.actions.githubusercontent.com';
 const CLOUDFORMATION_SERVICE = 'cloudformation.amazonaws.com';
 const CHANGE_SET_OPERATIONS = ['create', 'update'];
-const FOUNDATION_RESOURCE_TYPES = [
-  'AWS::CertificateManager::Certificate',
-  'AWS::Route53::RecordSet',
-  'AWS::SSM::Parameter',
-];
-
 interface GitHubTrustStackProps {
   env: TargetEnvironment;
   foundation: FoundationConfig;
@@ -31,7 +26,7 @@ function executionPolicy(
   const zoneArn = `arn:${stack.partition}:route53:::hostedzone/${hostedZoneId}`;
   const namesKey = 'route53:ChangeResourceRecordSetsNormalizedRecordNames';
   const typesKey = 'route53:ChangeResourceRecordSetsRecordTypes';
-  const certificateArn = `arn:${stack.partition}:acm:${stack.region}:${stack.account}:certificate/*`;
+  const certificateArn = `arn:${stack.partition}:acm:${stack.region}:${Aws.ACCOUNT_ID}:certificate/*`;
   const certificateOwner = { [`aws:ResourceTag/${FOUNDATION_CERTIFICATE_TAG}`]: FOUNDATION_STACK_NAME };
   const requestedOwner = { [`aws:RequestTag/${FOUNDATION_CERTIFICATE_TAG}`]: FOUNDATION_STACK_NAME };
 
@@ -115,7 +110,7 @@ function executionPolicy(
       new iam.PolicyStatement({
         actions: ['ssm:PutParameter', 'ssm:GetParameters', 'ssm:DeleteParameter', 'ssm:AddTagsToResource', 'ssm:RemoveTagsFromResource'],
         resources: Object.values(FOUNDATION_SSM_PARAMETERS).map(
-          (name) => `arn:${stack.partition}:ssm:${stack.region}:${stack.account}:parameter${name}`,
+          (name) => `arn:${stack.partition}:ssm:${stack.region}:${Aws.ACCOUNT_ID}:parameter${name}`,
         ),
       }),
     ],
@@ -131,11 +126,16 @@ export class GitHubTrustStack extends Stack {
       description: 'GitHub OIDC roles and CloudFormation execution role for InfraFoundation',
     });
 
-    const hostedZone = route53.HostedZone.fromLookup(this, 'HostedZone', { domainName: foundation.domainName });
+    // The owner supplies the current output value in the console. The template needs no private context.
+    const hostedZoneId = new CfnParameter(this, 'ExistingHostedZoneId', {
+      type: 'String',
+      allowedPattern: 'Z[A-Z0-9]+',
+      description: 'Use the existing HostedZoneId output of InfraFoundationGitHubTrust.',
+    }).valueAsString;
     const oidcProvider = iam.OpenIdConnectProvider.fromOpenIdConnectProviderArn(
       this,
       'GitHubOidcProvider',
-      `arn:${this.partition}:iam::${this.account}:oidc-provider/${GITHUB_OIDC_HOST}`,
+      `arn:${this.partition}:iam::${Aws.ACCOUNT_ID}:oidc-provider/${GITHUB_OIDC_HOST}`,
     );
     const environmentPrincipal = (environment: string) =>
       new iam.FederatedPrincipal(
@@ -149,13 +149,36 @@ export class GitHubTrustStack extends Stack {
         'sts:AssumeRoleWithWebIdentity',
       );
 
+    const assets = new s3.Bucket(this, 'BudgetDeploymentAssets', {
+      bucketName: budgetAssetBucketName(Aws.ACCOUNT_ID, this.region),
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      versioned: true,
+      enforceSSL: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    const packageArn = assets.arnForObjects('lambda/*.zip');
+    const { names, arns } = budgetResources(this.region, Aws.ACCOUNT_ID, this.partition);
+    new iam.ManagedPolicy(this, 'BudgetEvaluatorBoundary', {
+      managedPolicyName: names.boundary,
+      statements: evaluatorPermissions(arns),
+    });
     const executionRole = new iam.Role(this, 'FoundationExecutionRole', {
       roleName: github.executionRoleName,
       assumedBy: new iam.ServicePrincipal(CLOUDFORMATION_SERVICE),
-      inlinePolicies: { ManageFoundationResources: executionPolicy(this, hostedZone.hostedZoneId, foundation) },
+      inlinePolicies: {
+        ManageFoundationResources: executionPolicy(this, hostedZoneId, foundation),
+        ManageBudgetAlertResources: new iam.PolicyDocument({
+          statements: [
+            new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:GetObjectVersion'], resources: [packageArn] }),
+            ...budgetExecutionPermissions(arns, Aws.ACCOUNT_ID, this.region, this.partition),
+          ],
+        }),
+      },
     });
 
-    const cloudFormationPrefix = `arn:${this.partition}:cloudformation:${this.region}:${this.account}`;
+    const cloudFormationPrefix = `arn:${this.partition}:cloudformation:${this.region}:${Aws.ACCOUNT_ID}`;
     const foundationStackArn = `${cloudFormationPrefix}:stack/${FOUNDATION_STACK_NAME}/*`;
     const trustStackArn = `${cloudFormationPrefix}:stack/${GITHUB_TRUST_STACK_NAME}/*`;
     const changeSetNameCondition = {
@@ -171,6 +194,10 @@ export class GitHubTrustStack extends Stack {
     const trustStackOutputs = new iam.PolicyStatement({
       actions: ['cloudformation:DescribeStacks'],
       resources: [trustStackArn],
+    });
+    const packageRead = new iam.PolicyStatement({
+      actions: ['s3:GetObject'],
+      resources: [packageArn],
     });
 
     const planRole = new iam.Role(this, 'PlanRole', {
@@ -191,14 +218,19 @@ export class GitHubTrustStack extends Stack {
               conditions: {
                 ArnEquals: { 'cloudformation:RoleArn': executionRole.roleArn },
                 StringLike: changeSetNameCondition,
-                'ForAllValues:StringEquals': { 'cloudformation:ResourceTypes': FOUNDATION_RESOURCE_TYPES },
-                Null: { 'cloudformation:ResourceTypes': 'false' },
+                Null: { 'cloudformation:ImportResourceTypes': 'true', 'cloudformation:TemplateUrl': 'true' },
               },
             }),
             new iam.PolicyStatement({
               actions: ['iam:PassRole'],
               resources: [executionRole.roleArn],
               conditions: { StringEquals: { 'iam:PassedToService': CLOUDFORMATION_SERVICE } },
+            }),
+            packageRead,
+            new iam.PolicyStatement({
+              actions: ['s3:PutObject'],
+              resources: [packageArn],
+              conditions: { StringEquals: { 's3:if-none-match': '*' } },
             }),
           ],
         }),
@@ -213,10 +245,12 @@ export class GitHubTrustStack extends Stack {
           statements: [
             stackReads,
             trustStackOutputs,
+            new iam.PolicyStatement({ actions: ['cloudformation:GetTemplate'], resources: [trustStackArn] }),
             new iam.PolicyStatement({
               actions: ['cloudformation:GetTemplate', 'cloudformation:UpdateTerminationProtection'],
               resources: [foundationStackArn],
             }),
+            packageRead,
             new iam.PolicyStatement({
               actions: ['cloudformation:ExecuteChangeSet'],
               resources: [foundationStackArn],
@@ -230,6 +264,6 @@ export class GitHubTrustStack extends Stack {
     new CfnOutput(this, 'PlanRoleArn', { value: planRole.roleArn });
     new CfnOutput(this, 'ApplyRoleArn', { value: applyRole.roleArn });
     new CfnOutput(this, 'CloudFormationExecutionRoleArn', { value: executionRole.roleArn });
-    new CfnOutput(this, 'HostedZoneId', { value: hostedZone.hostedZoneId });
+    new CfnOutput(this, 'HostedZoneId', { value: hostedZoneId });
   }
 }

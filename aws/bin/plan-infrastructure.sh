@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 # shellcheck source=bin/deployment-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/deployment-common.sh"
 
@@ -7,13 +8,8 @@ manifest=${1:?Provide the public plan output path}
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
+validate_template
 expected_template_digest=$(template_digest)
-types=$(jq -er '[.Resources[].Type] | unique | select(length > 0) | .[]' "$template") ||
-  fail "The synthesized $stack template does not contain resources."
-resource_types=()
-while IFS= read -r resource_type; do
-  resource_types+=("$resource_type")
-done <<< "$types"
 
 if aws cloudformation describe-stacks --stack-name "$stack" > "$scratch/stack.json" 2> "$scratch/stack.error"; then
   case "$(jq -r '.Stacks[0].StackStatus' "$scratch/stack.json")" in
@@ -35,30 +31,28 @@ case "$operation" in
   update) change_set_type=UPDATE ;;
 esac
 
-options=(--resource-types "${resource_types[@]}")
-if [[ "$target" == budget ]]; then
-  month=$(jq -er '.Parameters.DomainRenewalMonth.Default' "$template")
-  # Use a private file so the address never appears in an AWS CLI argument or response output.
-  if [[ "$operation" == create ]]; then
-    jq -en --arg month "$month" '
-      env.BUDGET_ALERT_EMAIL | select(test("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) |
-      [{ParameterKey: "BudgetAlertEmail", ParameterValue: .},
-       {ParameterKey: "DomainRenewalMonth", ParameterValue: $month}]
-    ' > "$scratch/parameters.json" 2>/dev/null ||
-      fail 'Set a valid BUDGET_ALERT_EMAIL secret in production-plan before creating the budget stack.'
-  else
-    jq -n --arg month "$month" '[{ParameterKey: "BudgetAlertEmail", UsePreviousValue: true},
-      {ParameterKey: "DomainRenewalMonth", ParameterValue: $month}]' > "$scratch/parameters.json"
-  fi
-  unset BUDGET_ALERT_EMAIL
-  # CloudFormation accepts either IAM capabilities or resource types, so AWS IAM scopes the budget plan by stack and role.
-  options=(--capabilities CAPABILITY_NAMED_IAM --parameters "file://$scratch/parameters.json")
+month=$(jq -er '.Parameters.DomainRenewalMonth.Default' "$template")
+# The existing foundation predates this parameter. Detect whether CloudFormation has a prior value.
+if [[ "$operation" == update ]] && jq -e '
+  any(.Stacks[0].Parameters[]?; .ParameterKey == "BudgetAlertEmail")
+' "$scratch/stack.json" > /dev/null; then
+  jq -n --arg month "$month" '[{ParameterKey: "BudgetAlertEmail", UsePreviousValue: true},
+    {ParameterKey: "DomainRenewalMonth", ParameterValue: $month}]' > "$scratch/parameters.json"
+else
+  # Only the private parameters file is passed to the AWS CLI. CloudFormation masks the parameter.
+  jq -en --arg month "$month" '
+    env.BUDGET_ALERT_EMAIL | select(test("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) |
+    [{ParameterKey: "BudgetAlertEmail", ParameterValue: .},
+     {ParameterKey: "DomainRenewalMonth", ParameterValue: $month}]
+  ' > "$scratch/parameters.json" 2>/dev/null ||
+    fail 'Set a valid BUDGET_ALERT_EMAIL secret in production-plan before adding budget alerts.'
 fi
+unset BUDGET_ALERT_EMAIL
 require_current_main
 arn=$(aws cloudformation create-change-set \
   --stack-name "$stack" --change-set-name "$name" --change-set-type "$change_set_type" \
   --description "$(change_set_description "$operation")" --template-body "file://$template" \
-  --role-arn "$EXECUTION_ROLE" "${options[@]}" --query Id --output text 2>/dev/null) ||
+  --role-arn "$EXECUTION_ROLE" --capabilities CAPABILITY_NAMED_IAM --parameters "file://$scratch/parameters.json" --query Id --output text 2>/dev/null) ||
   fail "Could not create the $stack change set. Inspect CloudFormation and the plan role."
 [[ "$arn" == "$arn_prefix$name/"* ]] || fail 'CloudFormation returned an unexpected change set identifier.'
 
@@ -102,13 +96,12 @@ digest=$(sha256 "$manifest")
     end
   ' "$plan"
   printf '\nReview this named change set in CloudFormation before approving production.\n'
-  if [[ "$target" == budget ]]; then
-    jq -r '
-      def usd: split(",") | map(("00" + .) | "\(.[0:-2] | tonumber).\(.[-2:])") | join(", $");
-      (.Resources[] | select(.Type == "AWS::Lambda::Function") | .Properties.Environment.Variables) as $vars |
-      "\nUTC renewal month: \(.Parameters.DomainRenewalMonth.Default)\n\nNormal thresholds: $\($vars.NORMAL_THRESHOLDS_CENTS | usd)\n\nRenewal thresholds: $\($vars.RENEWAL_THRESHOLDS_CENTS | usd)"
-    ' "$template"
-  elif [[ "$operation" == create ]]; then
+  jq -r '
+    def usd: split(",") | map(("00" + .) | "\(.[0:-2] | tonumber).\(.[-2:])") | join(", $");
+    (.Resources[] | select(.Type == "AWS::Lambda::Function") | .Properties.Environment.Variables) as $vars |
+    "\nUTC renewal month: \(.Parameters.DomainRenewalMonth.Default)\n\nNormal thresholds: $\($vars.NORMAL_THRESHOLDS_CENTS | usd)\n\nRenewal thresholds: $\($vars.RENEWAL_THRESHOLDS_CENTS | usd)"
+  ' "$template"
+  if [[ "$operation" == create ]]; then
     printf '\n> **CREATE:** Leave existing DNS records in place. [Post-deploy checks and recovery](https://github.com/%s/blob/%s/aws/docs/recovery.md)\n' \
       "$GITHUB_REPOSITORY" "$SOURCE_SHA"
   fi

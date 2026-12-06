@@ -1,15 +1,23 @@
 import { fileURLToPath } from 'node:url';
-import { App } from 'aws-cdk-lib';
+import { App, DefaultStackSynthesizer, Stack } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
 import { budgetAlertsConfigSchema, loadBudgetAlertsConfig } from '../infra/budget-alerts-config.js';
-import { BudgetAlertsStack } from '../infra/budget-alerts-stack.js';
+import { BudgetAlerts, type BudgetAlertsProps } from '../infra/budget-alerts.js';
 
-describe('account-wide budget alerts stack', () => {
-  const template = Template.fromStack(new BudgetAlertsStack(new App(), 'BudgetAlerts', {
+function synthBudgetAlerts(props: BudgetAlertsProps) {
+  const stack = new Stack(new App(), 'Foundation', {
     env: { account: '111122223333', region: 'ap-southeast-2' },
+    synthesizer: new DefaultStackSynthesizer({ generateBootstrapVersionRule: false }),
+  });
+  new BudgetAlerts(stack, 'BudgetAlerts', props);
+  return Template.fromStack(stack);
+}
+
+describe('account-wide budget alerts construct', () => {
+  const template = synthBudgetAlerts({
     config: loadBudgetAlertsConfig(fileURLToPath(new URL('../config/budget-alerts.json', import.meta.url))),
-  }));
+  });
 
   it('synthesizes a recurring, unfiltered actual USD cost budget with all charge types', () => {
     template.resourcePropertiesCountIs('AWS::Budgets::Budget', {
@@ -60,24 +68,21 @@ describe('account-wide budget alerts stack', () => {
   });
 
   it('uses a versioned Lambda ZIP and the evaluator boundary for Actions without CDK bootstrap', () => {
-    const github = Template.fromStack(new BudgetAlertsStack(new App(), 'BudgetAlerts', {
-      env: { account: '111122223333', region: 'ap-southeast-2' },
+    const github = synthBudgetAlerts({
       config: budgetAlertsConfigSchema.parse({ normalUsd: ['2.25', '3.75'], renewalUsd: ['24.40', '29.95'] }),
       renewalMonth: '10',
       deploymentAsset: {
-        bucket: 'infra-foundation-budget-111122223333-ap-southeast-2',
         key: 'lambda/hash.zip',
         version: 'reviewed-version',
-        permissionsBoundaryArn: 'arn:aws:iam::111122223333:policy/infra-foundation-budget-ap-southeast-2-evaluator',
       },
-    }));
+    });
     github.hasParameter('DomainRenewalMonth', { Default: '10' });
     github.hasResourceProperties('AWS::Lambda::Function', {
       Code: { S3Bucket: 'infra-foundation-budget-111122223333-ap-southeast-2', S3Key: 'lambda/hash.zip', S3ObjectVersion: 'reviewed-version' },
       Environment: { Variables: { NORMAL_THRESHOLDS_CENTS: '225,375', RENEWAL_THRESHOLDS_CENTS: '2440,2995' } },
     });
     github.hasResourceProperties('AWS::IAM::Role', {
-      PermissionsBoundary: 'arn:aws:iam::111122223333:policy/infra-foundation-budget-ap-southeast-2-evaluator',
+      PermissionsBoundary: { 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':iam::111122223333:policy/infra-foundation-budget-ap-southeast-2-evaluator']] },
     });
     expect(github.toJSON()).not.toHaveProperty('Rules.CheckBootstrapVersion');
     expect(github.toJSON()).not.toHaveProperty('Parameters.BootstrapVersion');

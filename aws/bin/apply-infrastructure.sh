@@ -20,6 +20,7 @@ change_set=$(jq -r '.changeSet' "$manifest")
 local_digest=$(template_digest)
 [[ "$local_digest" == "$(jq -r '.templateDigest' "$manifest")" ]] ||
   fail 'Synthesized template differs from the reviewed plan.'
+validate_template
 
 arn="arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:changeSet/$change_set"
 scratch=$(mktemp -d)

@@ -3,7 +3,9 @@
 `InfraFoundation` is a long-lived AWS CDK stack for `yepengfan.com` in
 `ap-southeast-2`. It manages MX, SPF, and DMARC records in the existing Route 53
 hosted zone for ImprovMX forwarding and Gmail SMTP. It also provisions a
-DNS-validated ACM certificate for `yepengfan.com` and `*.yepengfan.com`.
+DNS-validated ACM certificate for `yepengfan.com` and `*.yepengfan.com`, and
+sends monthly AWS spend alerts. `InfraFoundationGitHubTrust` holds the
+deployment roles, runtime permissions boundary, and private package bucket.
 
 The stack enables termination protection and retains the mail records and
 certificate on deletion.
@@ -38,13 +40,15 @@ IDs, hosted zone IDs, and IP addresses out of commits.
 ## Deployment
 
 GitHub Actions prepares a CloudFormation change set from `main` and waits for
-manual production approval.
+manual production approval. Before the first deployment with budget alerts,
+[update the existing trust stack in the AWS Console](docs/github-actions.md#one-time-trust-stack-update-in-the-browser)
+and set the recipient secret in GitHub.
 
 [Deployment workflow](docs/github-actions.md#review-and-approve-a-deployment) · [Post-deploy checks and recovery](docs/recovery.md) · [Mail record configuration](config/foundation.json)
 
 ## Monthly AWS spend alerts
 
-`InfraFoundationBudgetAlerts` is a separate opt-in CDK stack. It reads monthly
+The budget alerts in `InfraFoundation` read monthly
 actual USD cost from an unfiltered AWS Budget, including taxes, support,
 subscriptions, upfront and recurring charges, credits, discounts, and refunds.
 Each UTC billing month has two email thresholds, inclusive of the exact amount.
@@ -75,40 +79,28 @@ Each threshold is recorded after SNS accepts a publish to avoid repeat alerts
 on later polls. Overlapping invocations or an interruption between publishing
 and recording can result in a duplicate email.
 
-Set up the AWS account and GitHub environment once per billing account.
-[Browser-only bootstrap and secret setup](docs/budget-deployment.md)
+### Budget configuration
 
-### Plan, review, and deploy in the browser
+The regular deployment workflow uses the repository defaults. To keep a
+different UTC billing month or thresholds across runs, set the repository
+Actions variables `BUDGET_RENEWAL_MONTH` or `BUDGET_THRESHOLDS`. To override
+them for one run, open **Actions > plan and apply > Run workflow**, select
+`main`, and fill in **renewal_month** or **thresholds**. For example, the
+thresholds input accepts `{"normalUsd":["2.25","3.75"],"renewalUsd":["24.40","29.95"]}`.
+Each pair takes two positive USD strings in increasing order with up to nine
+whole digits and two decimal places. The month must be a number from 1 to 12.
+For local synthesis, `BUDGET_ALERT_CONFIG_FILE` can point to a JSON file with
+the same threshold schema. The plan summary displays the month and thresholds
+for review. Supply the recipient only through the environment secret.
 
-1. After **Actions > validate** succeeds on the current push to `main`, open
-   **Actions > plan and apply > Run workflow** and select branch `main`.
-2. Accept the default renewal month `10` for the expected October renewal, or
-   enter the UTC billing month as a number from `1` through `12`.
-   To override the repository thresholds, paste one line of JSON in the
-   **thresholds** field, for example
-   `{"normalUsd":["2.25","3.75"],"renewalUsd":["24.40","29.95"]}`.
-   Each pair must contain two positive USD strings in increasing order, with
-   up to nine whole digits and two decimal places. Leave the field blank to use
-   [`config/budget-alerts.json`](config/budget-alerts.json). Repeat any
-   overrides on later runs to keep them. Supply the recipient only through
-   the environment secret.
-3. Choose **Run workflow**, open that run, and read its summary. Check the
-   month, both threshold pairs, the stack name and the change set name. In
-   **AWS CloudFormation > Stacks > InfraFoundationBudgetAlerts > Change sets**,
-   open the named change set to inspect its changes. The initial plan is a
-   `CREATE` with the budget, SNS topic and subscription, evaluator, log group,
-   state table, IAM resources and schedule. Later plans are `UPDATE` and require
-   approval only when there are changes. The plan publishes the Lambda package
-   and prepares the change set before requesting approval.
-4. In the same GitHub run, choose **Review deployments**, select `production`,
-   and choose **Approve and deploy**. Apply checks current `main`, the plan
-   digest, the exact change set ARN and native template, and the versioned Lambda
-   package before executing. Start a new run if `main` advanced or the plan
-   expired. The plan artifact is available for seven days.
+On the first budget deployment, expect an `UPDATE` to `InfraFoundation` that
+adds the budget, SNS topic and subscription, evaluator, log group, state
+table, bounded runtime role and schedule. Review the named change set and
+confirm that it leaves the existing DNS, ACM and SSM resources in place.
 
 ### Check the deployment and confirm the email
 
-1. In **CloudFormation > InfraFoundationBudgetAlerts**, check **Stack info** for
+1. In **CloudFormation > InfraFoundation**, check **Stack info** for
    `CREATE_COMPLETE` or `UPDATE_COMPLETE` and termination protection enabled. If
    apply failed, inspect **Events** for the first failing resource before retrying.
    Keep stack diagnostics private because they may contain resource properties.

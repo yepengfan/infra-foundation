@@ -1,6 +1,7 @@
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
+import { loadBudgetAlertsConfig } from '../infra/budget-alerts-config.js';
 import { hostedZoneContextKey } from '../infra/environment.js';
 import {
   FOUNDATION_CERTIFICATE_TAG,
@@ -28,12 +29,16 @@ function synthFoundation(account = TEST_ACCOUNT, region = TEST_REGION, zoneId = 
   const stack = new InfraFoundationStack(app, FOUNDATION_STACK_NAME, {
     env: { account, region },
     config,
+    budget: {
+      config: loadBudgetAlertsConfig('config/budget-alerts.json'),
+      deploymentAsset: { key: 'lambda/code.zip', version: 'test-version' },
+    },
   });
   return { stack, template: Template.fromStack(stack) };
 }
 
 describe('InfraFoundationStack', () => {
-  it('enables terminationProtection, stays asset-free without CDK bootstrap rules, and creates no hosted zone', () => {
+  it('enables terminationProtection, uses no CDK bootstrap, and creates no hosted zone', () => {
     const { stack, template } = synthFoundation();
     expect(stack.terminationProtection).toBe(true);
     template.resourceCountIs('AWS::Route53::HostedZone', 0);
@@ -46,10 +51,19 @@ describe('InfraFoundationStack', () => {
     expect(json.Parameters?.BootstrapVersion).toBeUndefined();
     expect(json.Rules?.CheckBootstrapVersion).toBeUndefined();
     expect(Object.values(json.Resources).map((r) => r.Type).sort()).toEqual([
+      'AWS::Budgets::Budget',
       'AWS::CertificateManager::Certificate',
+      'AWS::DynamoDB::Table',
+      'AWS::Events::Rule',
+      'AWS::IAM::Role',
+      'AWS::Lambda::Function',
+      'AWS::Lambda::Permission',
+      'AWS::Logs::LogGroup',
       'AWS::Route53::RecordSet',
       'AWS::Route53::RecordSet',
       'AWS::Route53::RecordSet',
+      'AWS::SNS::Subscription',
+      'AWS::SNS::Topic',
       'AWS::SSM::Parameter',
       'AWS::SSM::Parameter',
       'AWS::SSM::Parameter',
