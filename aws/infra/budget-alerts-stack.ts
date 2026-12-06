@@ -6,12 +6,18 @@ import {
   aws_logs as logs, aws_sns as sns,
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
+import type { BudgetAlertsConfig } from './budget-alerts-config.js';
 
 const budgetName = 'InfraFoundationMonthlyActualSpend';
 
+interface BudgetAlertsStackProps extends StackProps {
+  config: BudgetAlertsConfig;
+}
+
 export class BudgetAlertsStack extends Stack {
-  constructor(scope: Construct, id: string, props: StackProps) {
+  constructor(scope: Construct, id: string, props: BudgetAlertsStackProps) {
     super(scope, id, props);
+    const { normalCents, renewalCents } = props.config;
 
     const email = new CfnParameter(this, 'BudgetAlertEmail', {
       type: 'String',
@@ -31,7 +37,7 @@ export class BudgetAlertsStack extends Stack {
         budgetName,
         budgetType: 'COST',
         timeUnit: 'MONTHLY',
-        budgetLimit: { amount: 21, unit: 'USD' },
+        budgetLimit: { amount: Math.max(normalCents[1], renewalCents[1]) / 100, unit: 'USD' },
         costTypes: {
           includeCredit: true,
           includeDiscount: true,
@@ -69,8 +75,8 @@ export class BudgetAlertsStack extends Stack {
         ACCOUNT_ID: this.account,
         BUDGET_NAME: budgetName,
         RENEWAL_MONTH: renewalMonth.valueAsString,
-        NORMAL_THRESHOLDS_CENTS: '100,150',
-        RENEWAL_THRESHOLDS_CENTS: '1900,2100',
+        NORMAL_THRESHOLDS_CENTS: normalCents.join(','),
+        RENEWAL_THRESHOLDS_CENTS: renewalCents.join(','),
         TOPIC_ARN: topic.topicArn,
         ALERT_TABLE_NAME: sentAlerts.tableName,
       },

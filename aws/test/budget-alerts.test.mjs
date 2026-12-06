@@ -52,6 +52,16 @@ describe('monthly actual-spend alerts', () => {
     expect(alerts.map(alert => alert.key)).toEqual(['2028-01/1900']);
   });
 
+  it('uses all four configured thresholds at their exact values', () => {
+    const now = new Date('2028-01-01T00:00:00Z');
+    const custom = { normal: [225, 375], renewal: [2440, 2995] };
+    const history = [actual('2027-12', '29.95'), actual('2028-01', '3.75')];
+    expect(spendAlerts(history, now, 12, custom).map(alert => alert.threshold))
+      .toEqual(['24.40', '29.95', '2.25', '3.75']);
+    const below = [actual('2027-12', '24.3999'), actual('2028-01', '2.2499')];
+    expect(spendAlerts(below, now, 12, custom)).toEqual([]);
+  });
+
   it('rejects spend in an unexpected currency', () => {
     const now = new Date('2028-02-01T00:00:00Z');
     expect(() => spendAlerts([actual('2028-01', '19', 'AUD')], now, 1, thresholds)).toThrow('other than USD');

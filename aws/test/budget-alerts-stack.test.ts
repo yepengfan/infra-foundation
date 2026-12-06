@@ -1,11 +1,14 @@
+import { fileURLToPath } from 'node:url';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
+import { budgetAlertsConfigSchema, loadBudgetAlertsConfig } from '../infra/budget-alerts-config.js';
 import { BudgetAlertsStack } from '../infra/budget-alerts-stack.js';
 
 describe('account-wide budget alerts stack', () => {
   const template = Template.fromStack(new BudgetAlertsStack(new App(), 'BudgetAlerts', {
     env: { account: '111122223333', region: 'ap-southeast-2' },
+    config: loadBudgetAlertsConfig(fileURLToPath(new URL('../config/budget-alerts.json', import.meta.url))),
   }));
 
   it('synthesizes a recurring, unfiltered actual USD cost budget with all charge types', () => {
@@ -54,5 +57,18 @@ describe('account-wide budget alerts stack', () => {
       },
     });
     template.hasResourceProperties('AWS::Events::Rule', { ScheduleExpression: 'rate(6 hours)' });
+  });
+});
+
+describe('budget threshold configuration', () => {
+  it.each([
+    ['non-positive threshold', ['0.00', '1.50']],
+    ['fractional cent', ['1.001', '1.50']],
+    ['JSON number instead of a USD string', [1, '1.50']],
+    ['duplicate thresholds', ['1.5', '1.50']],
+    ['out-of-order thresholds', ['1.50', '1.00']],
+    ['missing threshold', ['1.00']],
+  ])('rejects a %s', (_description, normalUsd) => {
+    expect(budgetAlertsConfigSchema.safeParse({ normalUsd, renewalUsd: ['19.00', '21.00'] }).success).toBe(false);
   });
 });

@@ -49,10 +49,26 @@ actual USD cost from an unfiltered AWS Budget, including taxes, support,
 subscriptions, upfront and recurring charges, credits, discounts, and refunds.
 Each UTC billing month has two email thresholds, inclusive of the exact amount.
 
-| Billing month | First email | Second email |
+| Billing month | First email by default | Second email by default |
 | --- | ---: | ---: |
 | Normal | $1.00 | $1.50 |
 | Domain renewal | $19.00 | $21.00 |
+
+The default thresholds live in [`config/budget-alerts.json`](config/budget-alerts.json).
+To override them without editing the repository, save a copy outside the
+checkout and set `BUDGET_ALERT_CONFIG_FILE` to its absolute path before running
+the synth or deploy command below. Use the same configuration on later updates.
+Set `normalUsd` and `renewalUsd` to two positive USD strings each, ordered from
+lower to higher. Amounts accept up to nine whole digits and two decimal places.
+Invalid values stop synthesis before deployment. For example, an override file
+can contain:
+
+```json
+{
+  "normalUsd": ["2.25", "3.75"],
+  "renewalUsd": ["24.40", "29.95"]
+}
+```
 
 `DomainRenewalMonth` defaults to `12` for the expected early-December annual
 $16 domain renewal. The prior invoice month was unavailable for verification.
