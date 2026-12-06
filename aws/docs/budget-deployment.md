@@ -72,42 +72,5 @@ role and checks the change set against the synthesized template. [CreateChangeSe
    future stack creation. AWS principals with access to the SNS subscription can
    see its endpoint.
 
-## Plan, review, and deploy in the browser
-
-1. After **Actions > validate** succeeds on the current push to `main`, open
-   **Actions > plan and apply > Run workflow** and select branch `main`.
-2. Accept the default renewal month `10` for the expected October renewal, or
-   enter the UTC billing month as a number from `1` through `12`.
-   To override the repository thresholds, paste one line of JSON in the
-   **thresholds** field, for example
-   `{"normalUsd":["2.25","3.75"],"renewalUsd":["24.40","29.95"]}`.
-   Each pair must contain two positive USD strings in increasing order, with
-   up to nine whole digits and two decimal places. Leave the field blank to use
-   [`config/budget-alerts.json`](../config/budget-alerts.json). Repeat any
-   overrides on later runs to keep them. Supply the recipient only through
-   the environment secret.
-3. Choose **Run workflow**, open that run, and read its summary. Check the
-   month, both threshold pairs, the stack name and the change set name. In
-   **AWS CloudFormation > Stacks > InfraFoundationBudgetAlerts > Change sets**,
-   open the named change set to inspect its changes. The initial plan is a
-   `CREATE` with the budget, SNS topic and subscription, evaluator, log group,
-   state table, IAM resources and schedule. Later plans are `UPDATE` and require
-   approval only when there are changes. The plan publishes the Lambda package
-   and prepares the change set before requesting approval.
-4. In the same GitHub run, choose **Review deployments**, select `production`,
-   and choose **Approve and deploy**. Apply checks current `main`, the plan
-   digest, the exact change set ARN and native template, and the versioned Lambda
-   package before executing. Start a new run if `main` advanced or the plan
-   expired. The plan artifact is available for seven days.
-
-## Check the deployment and confirm the email
-
-1. In **CloudFormation > InfraFoundationBudgetAlerts**, check **Stack info** for
-   `CREATE_COMPLETE` or `UPDATE_COMPLETE` and termination protection enabled. If
-   apply failed, inspect **Events** for the first failing resource before retrying.
-   Keep stack diagnostics private because they may contain resource properties.
-2. Open the **Resources** tab, follow the `AWS::SNS::Topic` link, and check
-   **Subscriptions**. In the recipient inbox, open **AWS Notification -
-   Subscription Confirmation** and choose **Confirm subscription**. Refresh the
-   SNS page and verify the subscription is **Confirmed**. The evaluator checks
-   every six hours and starts sending alerts once the subscription is confirmed.
+Follow the [browser deployment and verification steps](../README.md#plan-review-and-deploy-in-the-browser)
+after the bootstrap and environment secret are in place.
