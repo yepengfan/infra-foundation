@@ -1,8 +1,8 @@
-name: plan and apply
+name: Deploy AWS
 
 on:
   workflow_run:
-    workflows: [validate]
+    workflows: [Validate AWS]
     branches: [main]
     types: [completed]
   workflow_dispatch:
@@ -64,7 +64,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             deploy=$(cat "$RUNNER_TEMP/aws-deployment-scope/aws-deployment.txt")
             if [[ "$deploy" != true && "$deploy" != false ]]; then
-              echo 'Invalid AWS deployment decision from validate.' >&2
+              echo 'Invalid AWS deployment decision from Validate AWS.' >&2
               exit 1
             fi
           fi
@@ -72,7 +72,7 @@ jobs:
           if [[ "$deploy" == false ]]; then
             printf '%s\n\n%s\n' \
               '### AWS deployment skipped for this push' \
-              'If this push superseded a pending AWS deployment, dispatch **plan and apply** on the current validated **main** to deploy those changes.' \
+              'If this push superseded a pending AWS deployment, dispatch **Deploy AWS** on the current validated **main** to deploy those changes.' \
               >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

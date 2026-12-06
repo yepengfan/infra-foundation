@@ -9,13 +9,13 @@ require_current_main
 if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]; then
   [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]] ||
     fail 'Run the deployment workflow manually from main.'
-  if ! validate_run_id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/validate.yml/runs" \
+  if ! validate_run_id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/validate-aws.yml/runs" \
     -f branch=main -f event=push -f head_sha="$SOURCE_SHA" -f per_page=1 2>/dev/null |
     jq -er --arg sha "$SOURCE_SHA" '
       .workflow_runs[0] | select(.head_sha == $sha and .conclusion == "success") |
       .id | select(type == "number" and . > 0 and . == floor)
     ' 2>/dev/null); then
-    fail 'Wait for validate to succeed on the current main revision, then start a new deployment run.'
+    fail 'Wait for Validate AWS to succeed on the current main revision, then start a new deployment run.'
   fi
 fi
 

@@ -84,7 +84,7 @@ and recording can result in a duplicate email.
 The regular deployment workflow uses the repository defaults. To keep a
 different UTC billing month or thresholds across runs, set the repository
 Actions variables `BUDGET_RENEWAL_MONTH` or `BUDGET_THRESHOLDS`. To override
-them for one run, open **Actions > plan and apply > Run workflow**, select
+them for one run, open **Actions > Deploy AWS > Run workflow**, select
 `main`, and fill in **renewal_month** or **thresholds**. For example, the
 thresholds input accepts `{"normalUsd":["2.25","3.75"],"renewalUsd":["24.40","29.95"]}`.
 Each pair takes two positive USD strings in increasing order with up to nine

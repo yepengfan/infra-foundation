@@ -75,7 +75,7 @@ class DeployTest(unittest.TestCase):
 
     def test_source_gate_requires_gcp_validation_and_protection(self):
         record = {"id": 42, "run_attempt": 1, "head_sha": ENV["SOURCE_SHA"]}
-        with self.assertRaisesRegex(deploy.DeploymentError, "validate GCP platform"):
+        with self.assertRaisesRegex(deploy.DeploymentError, "Validate GCP"):
             self.github_gate(record, validation="failure")
         with self.assertRaisesRegex(deploy.DeploymentError, "environment protections"):
             self.github_gate(record, bypass=True)

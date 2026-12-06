@@ -1,4 +1,4 @@
-name: validate
+name: Validate AWS
 
 # Keep verify available on every pull request, including changes outside aws/.
 on:
@@ -29,7 +29,7 @@ jobs:
         run: |
           # workflow_run does not carry the originating push's before SHA.
           if git diff --quiet --no-ext-diff --no-renames "$BEFORE" HEAD -- \
-            aws/ .github/workflows/validate.yml .github/workflows/plan-and-apply.yml; then
+            aws/ .github/workflows/validate-aws.yml .github/workflows/deploy-aws.yml; then
             deploy=false
           elif [[ $? == 1 ]]; then
             deploy=true

@@ -1,4 +1,4 @@
-name: validate GCP platform
+name: Validate GCP
 
 on:
   pull_request:
