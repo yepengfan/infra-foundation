@@ -42,11 +42,17 @@ fi
 
 require_current_aws_source
 
-keep_aws_deployment_lock=true
 aws cloudformation update-termination-protection --enable-termination-protection --stack-name "$stack" > /dev/null 2>&1 ||
   fail 'Could not enable termination protection. No change set was executed.'
-aws cloudformation execute-change-set --change-set-name "$arn" --client-request-token "${change_set%%/*}" > /dev/null 2>&1 ||
+keep_aws_deployment_lock=true
+# A rejection on a single request proves no earlier retry could have started execution.
+if ! AWS_MAX_ATTEMPTS=1 aws cloudformation execute-change-set --change-set-name "$arn" \
+    --client-request-token "${change_set%%/*}" >/dev/null 2> "$scratch/execute.error"; then
+  if grep -Eq '^An error occurred \((InvalidChangeSetStatus|ChangeSetNotFound|AccessDenied|AccessDeniedException)\) when calling the ExecuteChangeSet operation:' "$scratch/execute.error"; then
+    keep_aws_deployment_lock=false
+  fi
   fail 'CloudFormation could not execute the reviewed change set. Inspect its status before retrying.'
+fi
 aws cloudformation wait "stack-$operation-complete" --stack-name "$stack" > /dev/null 2>&1 ||
   fail 'CloudFormation did not report success. Inspect the stack events before retrying.'
 keep_aws_deployment_lock=false

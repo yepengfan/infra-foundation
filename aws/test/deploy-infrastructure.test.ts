@@ -138,6 +138,7 @@ switch (tool) {
         }
         break;
       case 'create-change-set':
+        if (fixture.createChangeSetFailed) process.exit(1);
         const parameters = value('--parameters').slice(7);
         if ((fs.statSync(parameters).mode & 0o777) !== 0o600) process.exit(1);
         fs.copyFileSync(parameters, 'submitted-parameters.json');
@@ -175,9 +176,14 @@ switch (tool) {
         process.exitCode = (args[2] === 'change-set-create-complete' && fixture.waitFailed) ? 1 : 0;
         break;
       case 'update-termination-protection':
+        if (fixture.terminationProtectionFailed) process.exit(1);
         console.log(JSON.stringify({ StackId: 'arn:aws:cloudformation:${region}:${account}:stack/${stack}/test-id' }));
         break;
       case 'execute-change-set':
+        if (fixture.executeError) {
+          console.error(fixture.executeError);
+          process.exit(1);
+        }
         break;
       default:
         process.exitCode = 99;
@@ -352,6 +358,26 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
 });
 
 describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
+  it.each([
+    { createChangeSetFailed: true },
+    { waitFailed: true, changeSet: { Status: 'CREATE_IN_PROGRESS' } },
+  ])('releases the lock after an unsuccessful change-set plan (%o)', fixture => {
+    configure(fixture);
+    expect(plan().status).toBe(1);
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(false);
+  });
+
+  it.each([
+    [{ terminationProtectionFailed: true }, false],
+    [{ executeError: 'An error occurred (InvalidChangeSetStatus) when calling the ExecuteChangeSet operation: invalid' }, false],
+    [{ executeError: 'Connection closed before a response was received' }, true],
+  ] as const)('retains the lock only when apply could have reached CloudFormation (%o)', (fixture, retained) => {
+    expect(plan().status).toBe(0);
+    configure(fixture);
+    expect(apply(planDigest()).status).toBe(1);
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(retained);
+  });
+
   it('plans and applies newer B while A waits and makes A inert', () => {
     expect(plan().status).toBe(0);
     const aDigest = planDigest();

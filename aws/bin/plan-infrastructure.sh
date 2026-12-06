@@ -50,7 +50,6 @@ else
     fail 'Set a valid BUDGET_ALERT_EMAIL secret in production-plan before adding budget alerts.'
 fi
 unset BUDGET_ALERT_EMAIL
-keep_aws_deployment_lock=true
 arn=$(aws cloudformation create-change-set \
   --stack-name "$stack" --change-set-name "$name" --change-set-type "$change_set_type" \
   --client-token "$name" \
@@ -67,9 +66,6 @@ else
 fi
 aws cloudformation describe-change-set --change-set-name "$arn" > "$plan" 2>/dev/null ||
   fail "Could not read the $stack change set."
-if jq -e '.Status == "CREATE_COMPLETE" or .Status == "FAILED"' "$plan" > /dev/null; then
-  keep_aws_deployment_lock=false
-fi
 if [[ "$waited" == false ]]; then
   if [[ "$operation" == update ]] && jq -e '
     .Status == "FAILED" and ((.StatusReason // "") |
