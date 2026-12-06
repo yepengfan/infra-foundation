@@ -158,3 +158,45 @@ it('requires an explicit region for GitHub trust even when CDK supplies a defaul
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 }, 60_000);
+
+it('loads and validates an external threshold file through the budget CDK entrypoint', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-foundation-budget-'));
+  const configPath = path.join(workDir, 'thresholds.json');
+  const outDir = path.join(workDir, 'cdk.out');
+  try {
+    writeCdkProject(workDir, 'budget.ts', false);
+    const synthesize = () => spawnSync(
+      CDK_BIN, ['synth', '--no-lookups', '--quiet', '--output', outDir],
+      {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: makeOfflineAwsEnv({
+          AWS_ACCOUNT_ID: TEST_ACCOUNT,
+          AWS_REGION: TEST_REGION,
+          BUDGET_ALERT_CONFIG_FILE: configPath,
+        }),
+      },
+    );
+
+    fs.writeFileSync(configPath, JSON.stringify({ normalUsd: ['2.25', '3.75'], renewalUsd: ['24.40', '29.95'] }));
+    const result = synthesize();
+    expect(result.status, result.stderr).toBe(0);
+    const template = JSON.parse(fs.readFileSync(path.join(outDir, 'InfraFoundationBudgetAlerts.template.json'), 'utf8')) as {
+      Resources: Record<string, { Type: string; Properties: unknown }>;
+    };
+    const resources = Object.values(template.Resources);
+    expect(resources.find(({ Type }) => Type === 'AWS::Budgets::Budget')?.Properties).toMatchObject({
+      Budget: { BudgetLimit: { Amount: 29.95, Unit: 'USD' } },
+    });
+    expect(resources.find(({ Type }) => Type === 'AWS::Lambda::Function')?.Properties).toMatchObject({
+      Environment: { Variables: { NORMAL_THRESHOLDS_CENTS: '225,375', RENEWAL_THRESHOLDS_CENTS: '2440,2995' } },
+    });
+
+    fs.writeFileSync(configPath, JSON.stringify({ normalUsd: ['3.75', '2.25'], renewalUsd: ['24.40', '29.95'] }));
+    const invalid = synthesize();
+    expect(invalid.status).not.toBe(0);
+    expect(invalid.stderr).toMatch(/The second threshold must exceed the first/u);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}, 60_000);
