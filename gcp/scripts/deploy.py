@@ -41,20 +41,56 @@ def tf(*args, message, success=(0,)):
     return command(["terraform", f"-chdir={ROOT}", *args], message, success)
 
 
+def github_api(path, message, **params):
+    endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
+    if params:
+        endpoint += "?" + urlencode(params)
+    return json.loads(command(["gh", "api", endpoint], message).stdout)
+
+
 def github_gate():
-    command(
-        ["bash", str(ROOT.parent / ".github/scripts/check-deployment-source.sh"),
-         SPEC["identities"]["plan"], SPEC["identities"]["apply"], "gcp/docs/deployment.md"],
-        "Source, validation or GitHub environment protections could not be verified.",
-    )
-    endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/workflows/deploy-gcp.yml/runs"
-    query = urlencode({"branch": "main", "event": "workflow_dispatch", "per_page": 1})
-    response = command(["gh", "api", f"{endpoint}?{query}"],
-                       "Could not verify the latest GCP deployment run.")
-    runs = json.loads(response.stdout)["workflow_runs"]
+    require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+            and os.environ["GITHUB_REF"] == "refs/heads/main",
+            "Dispatch the GCP deployment from main.")
+    sha = os.environ["SOURCE_SHA"]
+    head = command(["git", "-C", str(ROOT.parent), "rev-parse", "HEAD"],
+                   "Could not verify the checked-out GCP deployment revision.")
+    main_ref = github_api("git/ref/heads/main", "Could not verify the current main revision.")
+    require(head.stdout.decode().strip() == sha == main_ref["object"]["sha"],
+            "The validated GCP deployment commit must match the current main revision.")
+
+    validation = github_api("actions/workflows/validate-gcp.yml/runs", "Could not read GCP validation.",
+                            branch="main", event="push", head_sha=sha, per_page=1)["workflow_runs"]
+    require(validation and validation[0]["head_sha"] == sha and validation[0]["conclusion"] == "success",
+            "Wait for validate GCP platform to pass on the current main revision, then dispatch again.")
+
+    for stage, environment in SPEC["identities"].items():
+        failure = "Configure the GCP deployment environment protections in gcp/docs/deployment.md."
+        endpoint = f"environments/{environment}"
+        settings = github_api(endpoint, failure)
+        policies = github_api(f"{endpoint}/deployment-branch-policies", failure, per_page=100)
+        require(
+            settings["deployment_branch_policy"]["custom_branch_policies"] is True
+            and policies["total_count"] == 1
+            and [(policy["name"], policy["type"]) for policy in policies["branch_policies"]] == [("main", "branch")],
+            failure,
+        )
+        if stage == "apply":
+            reviewers = [
+                (reviewer["type"], reviewer["reviewer"]["login"])
+                for rule in settings["protection_rules"] if rule["type"] == "required_reviewers"
+                for reviewer in rule["reviewers"]
+            ]
+            require(settings["can_admins_bypass"] is False
+                    and reviewers == [("User", os.environ["GITHUB_REPOSITORY_OWNER"])],
+                    failure)
+
+    workflow = Path(SPEC["workflow"]).name
+    runs = github_api(f"actions/workflows/{workflow}/runs", "Could not verify the latest GCP deployment run.",
+                      branch="main", event="workflow_dispatch", per_page=1)["workflow_runs"]
     require(runs and (
         str(runs[0]["id"]), str(runs[0]["run_attempt"]), runs[0]["head_sha"]
-    ) == (os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], os.environ["SOURCE_SHA"]),
+    ) == (os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], sha),
         "A newer GCP deployment run or attempt superseded this one. Start a new run from main.")
 
 

@@ -19,7 +19,10 @@ ENV = {
     "GCP_PROJECT_ID": "fixture-project",
     "GCP_PROJECT_NUMBER": "123456789012",
     "GITHUB_REPOSITORY": "fixture/platform",
+    "GITHUB_REPOSITORY_OWNER": "fixture",
     "GITHUB_REPOSITORY_ID": "1234",
+    "GITHUB_EVENT_NAME": "workflow_dispatch",
+    "GITHUB_REF": "refs/heads/main",
     "GITHUB_RUN_ID": "42",
     "GITHUB_RUN_ATTEMPT": "1",
     "SOURCE_SHA": "a" * 40,
@@ -63,16 +66,58 @@ class DeployTest(unittest.TestCase):
 
     def test_source_gate_requires_latest_run_attempt(self):
         record = {"id": 42, "run_attempt": 1, "head_sha": ENV["SOURCE_SHA"]}
-        with patch.object(deploy, "command", side_effect=[result(), result(data={"workflow_runs": [record]})]):
-            deploy.github_gate()
+        self.github_gate(record)
         for invalid in ({**record, "id": 43}, {**record, "run_attempt": 2},
                         {**record, "head_sha": "b" * 40}):
             with self.subTest(invalid=invalid):
-                with patch.object(deploy, "command", side_effect=[
-                    result(), result(data={"workflow_runs": [invalid]}),
-                ]):
-                    with self.assertRaisesRegex(deploy.DeploymentError, "superseded"):
-                        deploy.github_gate()
+                with self.assertRaisesRegex(deploy.DeploymentError, "superseded"):
+                    self.github_gate(invalid)
+
+    def test_source_gate_requires_gcp_validation_and_protection(self):
+        record = {"id": 42, "run_attempt": 1, "head_sha": ENV["SOURCE_SHA"]}
+        with self.assertRaisesRegex(deploy.DeploymentError, "validate GCP platform"):
+            self.github_gate(record, validation="failure")
+        with self.assertRaisesRegex(deploy.DeploymentError, "environment protections"):
+            self.github_gate(record, bypass=True)
+        with self.assertRaisesRegex(deploy.DeploymentError, "environment protections"):
+            self.github_gate(record, rule_type="tag")
+        with patch.dict(os.environ, {"GITHUB_REF": "refs/heads/topic"}):
+            with self.assertRaisesRegex(deploy.DeploymentError, "from main"):
+                self.github_gate(record)
+
+    def github_gate(self, latest, *, validation="success", bypass=False, rule_type="branch"):
+        sha = ENV["SOURCE_SHA"]
+        environment = {
+            "deployment_branch_policy": {"custom_branch_policies": True},
+            "can_admins_bypass": bypass,
+            "protection_rules": [{"type": "required_reviewers",
+                                  "reviewers": [{"type": "User", "reviewer": {"login": "fixture"}}]}],
+        }
+        policy = {"total_count": 1, "branch_policies": [{"name": "main", "type": rule_type}]}
+        routes = {
+            "/git/ref/heads/main": {"object": {"sha": sha}},
+            "/actions/workflows/validate-gcp.yml/runs": {
+                "workflow_runs": [{"head_sha": sha, "conclusion": validation}],
+            },
+            "/actions/workflows/deploy-gcp.yml/runs": {"workflow_runs": [latest]},
+            "/environments/gcp-production-plan": environment,
+            "/environments/gcp-production-plan/deployment-branch-policies": policy,
+            "/environments/gcp-production": environment,
+            "/environments/gcp-production/deployment-branch-policies": policy,
+        }
+
+        def run(args, *_):
+            if args[0] == "git":
+                return subprocess.CompletedProcess([], 0, sha.encode(), b"")
+            endpoint = urlsplit(args[-1])
+            self.assertEqual(args[:2], ["gh", "api"])
+            if endpoint.path.endswith("/validate-gcp.yml/runs"):
+                self.assertEqual(parse_qs(endpoint.query),
+                                 {"branch": ["main"], "event": ["push"], "head_sha": [sha], "per_page": ["1"]})
+            return result(data=routes[endpoint.path.removeprefix("repos/fixture/platform")])
+
+        with patch.object(deploy, "command", side_effect=run):
+            deploy.github_gate()
 
     def test_reject_unreviewed_plan(self):
         for action in (["delete"], ["delete", "create"], ["forget"]):

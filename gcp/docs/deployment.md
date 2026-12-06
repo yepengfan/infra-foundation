@@ -1,14 +1,14 @@
 # Deploy the GCP platform
 
-PR #14 provides the account-wide AUD 1.00 monthly budget. Merge it before the deployment workflow. The workflow deploys the `gcp/` Terraform root and uses separate administrator-managed resources in `gcp/bootstrap/`. The existing Maps budget stays under its current management.
+The account-wide AUD 1.00 monthly budget landed in PR #14 before this deployment workflow. The workflow deploys the `gcp/` Terraform root and uses separate administrator-managed resources in `gcp/bootstrap/`. The existing Maps budget stays under its current management.
 
 ## One-time administrator setup
 
 1. Use a dedicated Google Cloud project linked to the target Cloud Billing account. Restrict project and inherited IAM to trusted administrators. The bootstrap operator needs project permissions to enable services and manage Storage, service accounts, custom roles and Workload Identity Federation, plus permission to manage IAM on the target billing account. For an organization-owned billing account, the operator also needs permission to create organization custom roles.
 2. Sign in with administrator Application Default Credentials in a private terminal. Set the following Terraform inputs in a private environment or ignored variable file.
-   - `project_id` is the deployment project.
+   - `project_id` is the deployment project. Export it as `TF_VAR_project_id` for the commands below.
    - `repository` and `repository_id` are the full GitHub repository name and immutable ID. Read the ID with `gh api "repos/$GITHUB_REPOSITORY" --jq .id` after setting `GITHUB_REPOSITORY` to the repository name.
-   - `billing_account_id` is the AUD billing account ID.
+   - `billing_account_id` is the AUD billing account ID. Export it as `TF_VAR_billing_account_id` for a manual budget import.
    - `billing_organization_id` is the organization that owns the billing account. Use the organization ID where available so Terraform can grant budget-only permissions. Standalone accounts use the narrowest applicable predefined billing roles, Billing Account Viewer for planning and Billing Account Costs Manager for apply. Those roles also allow access to other cost information.
    - `location` defaults to Sydney for both buckets.
 3. Enable the initial APIs, select the ADC quota project, and review the administrator bootstrap plan before applying it. Use Terraform 1.14.3. Terraform enables the Billing and Budget APIs, creates the two WIF pools and service accounts, and provisions the state and saved-plan buckets and their IAM policies. Keep the bootstrap state and its backups in administrator-only storage.
@@ -38,7 +38,7 @@ See [Cloud Billing API permissions](https://docs.cloud.google.com/billing/docs/a
 
 ## Run and review
 
-1. After `validate` passes on the current `main`, open **Actions → deploy GCP platform → Run workflow** and select `main`.
+1. After `validate GCP platform` passes on the current `main`, open **Actions → deploy GCP platform → Run workflow** and select `main`.
 2. `check-deployment-source` verifies the validated commit, latest dispatch and environment protections. `check-deployment-trust` checks the live WIF providers, impersonation policies, and private bucket settings and access against the reviewed bootstrap. Repair drift through the administrator root before dispatching again.
 3. Review the **GCP platform plan** in the workflow summary. The expected first plan creates one account-wide monthly budget at AUD 1.00 with a single alert at 100% of actual spend after credits. The workflow allows an in-place budget update and skips approval for a no-op. Terraform output, account details, remote state and plan bytes stay private.
 4. Approve `gcp-production` if the proposed change is expected. Apply rechecks source and trust and reads the exact saved plan generation for this repository, commit, run and attempt. Plans expire after 24 hours, and Cloud Storage removes them through its two-day lifecycle rule. Apply verifies the state object generation, then Terraform locks the state and rejects a saved plan if its lineage or serial has changed. Cancel any waiting run before making manual changes to the managed budget. Start a new dispatch after an expired, superseded or stale plan, or following a failed apply. GitHub queues runs without interrupting an apply already in progress. Cancel an obsolete run waiting for review to let the newer dispatch start.

@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Shared CloudFormation plan identity and validation.
-# shellcheck source=.github/scripts/deployment-source.sh
-source "$(dirname "${BASH_SOURCE[0]}")/../../.github/scripts/deployment-source.sh"
+fail() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
 
 stack=InfraFoundation
 prefix=infra-foundation
 template="cdk.out/$stack.template.json"
+
+require_current_main() {
+  [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha' 2>/dev/null)" == "$SOURCE_SHA" ]] ||
+    fail 'The validated commit must match the current main revision.'
+}
 
 sha256() {
   if command -v sha256sum > /dev/null; then
