@@ -32,7 +32,8 @@ env:
   AWS_PAGER: ''
 
 jobs:
-  preflight:
+  check-deployment-source:
+    name: check-deployment-source
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -54,8 +55,77 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash bin/check-deployment-gate.sh
 
+  check-deployment-trust:
+    name: check-deployment-trust
+    needs: check-deployment-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production-plan
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      trust_status: ${{ steps.trust.outputs.trust_status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: aws/.nvmrc
+      - run: npm ci
+      - name: Verify the source and deployment environments before AWS sign-in
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bin/check-deployment-gate.sh
+      - name: Validate inputs and read preflight session settings
+        id: settings
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+        run: node_modules/.bin/tsx bin/github-session-settings.ts preflight >> "$GITHUB_OUTPUT"
+      - name: Sign in to AWS with trust stack read permissions
+        id: sign_in
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ steps.settings.outputs.role_arn }}
+          role-session-name: infra-foundation-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: ${{ secrets.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          unset-current-credentials: true
+          disable-retry: true
+          inline-session-policy: >-
+            {
+              "Version": "2012-10-17",
+              "Statement": [{
+                "Effect": "Allow",
+                "Action": ["cloudformation:DescribeStacks", "cloudformation:GetTemplate"],
+                "Resource": "arn:aws:cloudformation:${{ secrets.AWS_REGION }}:${{ secrets.AWS_ACCOUNT_ID }}:stack/InfraFoundationGitHubTrust/*"
+              }]
+            }
+      - name: Require the AWS preflight session
+        if: steps.sign_in.outcome == 'failure'
+        run: |
+          echo 'Could not assume the AWS plan role for preflight. Check the GitHub OIDC and AWS settings (aws/docs/github-actions.md).' >&2
+          exit 1
+      - name: Compare the deployed and reviewed IAM foundation
+        id: trust
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          VALIDATE_RUN_ID: ${{ github.event.workflow_run.id || steps.gate.outputs.validate_run_id }}
+        run: |
+          bash bin/resolve-hosted-zone-context.sh
+          bash bin/check-foundation.sh preflight
+
   plan:
-    needs: preflight
+    name: plan
+    needs: check-deployment-trust
+    if: needs.check-deployment-trust.result == 'success' && needs.check-deployment-trust.outputs.trust_status == 'match'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production-plan
@@ -126,6 +196,7 @@ jobs:
           retention-days: 7
 
   apply:
+    name: apply
     needs: plan
     if: needs.plan.outputs.has_changes == 'true'
     runs-on: ubuntu-24.04
