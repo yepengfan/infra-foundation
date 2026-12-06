@@ -16,7 +16,6 @@ interface GitHubTrustStackProps {
   env: TargetEnvironment;
   foundation: FoundationConfig;
   github: GitHubConfig;
-  legacyEnvironmentTrust?: boolean;
 }
 
 function executionPolicy(
@@ -119,7 +118,7 @@ function executionPolicy(
 }
 
 export class GitHubTrustStack extends Stack {
-  constructor(scope: Construct, id: string, { env, foundation, github, legacyEnvironmentTrust }: GitHubTrustStackProps) {
+  constructor(scope: Construct, id: string, { env, foundation, github }: GitHubTrustStackProps) {
     super(scope, id, {
       env,
       terminationProtection: true,
@@ -138,21 +137,17 @@ export class GitHubTrustStack extends Stack {
       'GitHubOidcProvider',
       `arn:${this.partition}:iam::${Aws.ACCOUNT_ID}:oidc-provider/${GITHUB_OIDC_HOST}`,
     );
-    const environmentPrincipal = (environment: string) => {
-      const subject = (name: string) => `${github.repositorySubject}:environment:${name}`;
-      return new iam.FederatedPrincipal(
+    const environmentPrincipal = (environment: string) =>
+      new iam.FederatedPrincipal(
         oidcProvider.openIdConnectProviderArn,
         {
           StringEquals: {
             [`${GITHUB_OIDC_HOST}:aud`]: 'sts.amazonaws.com',
-            [`${GITHUB_OIDC_HOST}:sub`]: legacyEnvironmentTrust
-              ? subject(environment)
-              : [subject(environment), subject(`aws-${environment}`)],
+            [`${GITHUB_OIDC_HOST}:sub`]: `${github.repositorySubject}:environment:${environment}`,
           },
         },
         'sts:AssumeRoleWithWebIdentity',
       );
-    };
 
     const assets = new s3.Bucket(this, 'BudgetDeploymentAssets', {
       bucketName: budgetAssetBucketName(Aws.ACCOUNT_ID, this.region),
@@ -216,7 +211,7 @@ export class GitHubTrustStack extends Stack {
     const planRole = new iam.Role(this, 'PlanRole', {
       roleName: github.planRoleName,
       maxSessionDuration: Duration.hours(2),
-      assumedBy: environmentPrincipal('production-plan'),
+      assumedBy: environmentPrincipal('aws-production-plan'),
       inlinePolicies: {
         PlanFoundation: new iam.PolicyDocument({
           statements: [
@@ -255,7 +250,7 @@ export class GitHubTrustStack extends Stack {
     const applyRole = new iam.Role(this, 'ApplyRole', {
       roleName: github.applyRoleName,
       maxSessionDuration: Duration.hours(2),
-      assumedBy: environmentPrincipal('production'),
+      assumedBy: environmentPrincipal('aws-production'),
       inlinePolicies: {
         ApplyFoundation: new iam.PolicyDocument({
           statements: [

@@ -9,21 +9,17 @@ umask 077
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-synthesize_trust() {
-  if ! npx --no-install cdk synth InfraFoundationGitHubTrust \
-    --app 'npx --no-install tsx bin/github.ts' --output "$scratch" --no-lookups --quiet "$@" > /dev/null 2>&1; then
-    fail 'Could not synthesize the expected IAM foundation. Check the AWS settings and trust configuration.'
-  fi
-}
-synthesize_trust
+if ! npx --no-install cdk synth InfraFoundationGitHubTrust \
+  --app 'npx --no-install tsx bin/github.ts' --output "$scratch" --no-lookups --quiet > /dev/null 2>&1; then
+  fail 'Could not synthesize the expected IAM foundation. Check the AWS settings and trust configuration.'
+fi
 
 if ! aws cloudformation get-template --stack-name InfraFoundationGitHubTrust --template-stage Original \
     --query TemplateBody --output json > "$scratch/deployed.json" 2>/dev/null; then
   fail 'Could not read the deployed IAM foundation template. Check the AWS session and stack permissions (aws/docs/github-actions.md).'
 fi
 
-compare_trust() {
-  jq -ers --slurpfile expected "$scratch/InfraFoundationGitHubTrust.template.json" '
+if ! trust_status=$(jq -ers --slurpfile expected "$scratch/InfraFoundationGitHubTrust.template.json" '
   def trust_template:
     type == "object" and (.Resources | type == "object" and length > 0 and
       all(.[]; type == "object" and (.Type | type == "string" and length > 0)));
@@ -33,15 +29,8 @@ compare_trust() {
       if $deployed == $expected[0] then "match" else "stale" end
     else error("expected CloudFormation JSON templates") end
   end
-' "$scratch/deployed.json" 2>/dev/null ||
-    fail 'Could not compare the deployed and reviewed IAM foundation templates. Check the stack template format and trust configuration.'
-}
-trust_status=$(compare_trust)
-# Legacy jobs can continue against the exact preceding trust policy while
-# operators provision the new environments and review the trust stack update.
-if [[ "$trust_status" == stale && -z "${AWS_DEPLOYMENT_ENVIRONMENT_PREFIX:-}" ]]; then
-  synthesize_trust -c legacyEnvironmentTrust=true
-  trust_status=$(compare_trust)
+' "$scratch/deployed.json" 2>/dev/null); then
+  fail 'Could not compare the deployed and reviewed IAM foundation templates. Check the stack template format and trust configuration.'
 fi
 
 if [[ "$mode" == require-match ]]; then
