@@ -69,7 +69,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash bin/check-deployment-gate.sh
-          printf 'Validated AWS source `%s` and checked deployment environment protections.\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Validated AWS source %s and checked deployment environment protections.\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   check-deployment-trust:
     name: check-deployment-trust

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,9 @@ esac
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
 function run(mode: 'current' | 'scope', platform: 'aws' | 'gcp', source: string, overrides: Record<string, string> = {}) {
-  return spawnSync('bash', [script, mode, platform], {
+  const output = join(scratch, 'github-output');
+  writeFileSync(output, '');
+  const result = spawnSync('bash', [script, mode, platform], {
     cwd: mode === 'scope' ? origin : checkout,
     encoding: 'utf8',
     env: {
@@ -64,7 +66,7 @@ function run(mode: 'current' | 'scope', platform: 'aws' | 'gcp', source: string,
       GITHUB_REPOSITORY: 'fixture/platform',
       GITHUB_RUN_ID: '1',
       GITHUB_RUN_ATTEMPT: '1',
-      GITHUB_OUTPUT: '/dev/stdout',
+      GITHUB_OUTPUT: output,
       GITHUB_STEP_SUMMARY: '/dev/null',
       SOURCE_SHA: source,
       MAIN_SHA: source,
@@ -73,15 +75,16 @@ function run(mode: 'current' | 'scope', platform: 'aws' | 'gcp', source: string,
       ...overrides,
     },
   });
+  return { ...result, output: readFileSync(output, 'utf8') };
 }
 
 describe('deployment source gates against actual Git revisions', () => {
   it.each(['aws', 'gcp'] as const)('classifies exact push ranges and manual %s recovery', platform => {
-    expect(run('scope', platform, aws, { BEFORE_SHA: base }).stdout).toBe(`deploy=${platform === 'aws'}\n`);
-    expect(run('scope', platform, gcp, { BEFORE_SHA: aws }).stdout).toBe(`deploy=${platform === 'gcp'}\n`);
-    expect(run('scope', platform, mixed, { BEFORE_SHA: gcp }).stdout).toBe('deploy=true\n');
-    expect(run('scope', platform, docs, { BEFORE_SHA: mixed }).stdout).toBe('deploy=false\n');
-    expect(run('scope', platform, docs, { GITHUB_EVENT_NAME: 'workflow_dispatch' }).stdout).toBe('deploy=true\n');
+    expect(run('scope', platform, aws, { BEFORE_SHA: base })).toMatchObject({ status: 0, output: `deploy=${platform === 'aws'}\n` });
+    expect(run('scope', platform, gcp, { BEFORE_SHA: aws })).toMatchObject({ status: 0, output: `deploy=${platform === 'gcp'}\n` });
+    expect(run('scope', platform, mixed, { BEFORE_SHA: gcp })).toMatchObject({ status: 0, output: 'deploy=true\n' });
+    expect(run('scope', platform, docs, { BEFORE_SHA: mixed })).toMatchObject({ status: 0, output: 'deploy=false\n' });
+    expect(run('scope', platform, docs, { GITHUB_EVENT_NAME: 'workflow_dispatch' })).toMatchObject({ status: 0, output: 'deploy=true\n' });
   });
 
   it.each(['aws', 'gcp'] as const)('preserves a %s plan across docs and fences a superseded approval', platform => {
