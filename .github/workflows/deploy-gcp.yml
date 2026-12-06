@@ -1,15 +1,23 @@
 name: Deploy GCP
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'gcp/**'
+      - '!gcp/**/*.md'
+      - '.github/workflows/deploy-gcp.yml'
+      - '.github/workflows/validate-gcp.yml'
+      - '.github/scripts/deployment-source.sh'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # Serialize state access across this workflow without cancelling an in-flight apply.
-# A newer dispatch supersedes a run still waiting for approval.
+# The owner can reject an obsolete review without cancelling an in-flight apply.
 concurrency:
-  group: infra-foundation-gcp-platform
+  group: ${{ github.ref == 'refs/heads/main' && 'infra-foundation-gcp-platform' || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -21,25 +29,35 @@ env:
   TF_WORKSPACE: default
 
 jobs:
-  validate-dispatch:
-    # The local reusable workflow and its checkout use the dispatch SHA.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+  validate-revision:
+    # Both entry points validate their exact triggering SHA.
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/validate-gcp.yml
 
   check-deployment-source:
     name: check-deployment-source
-    needs: validate-dispatch
+    needs: validate-revision
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
+    outputs:
+      deploy: ${{ steps.scope.outputs.deploy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
-      - name: Verify the validated source and GitHub environments
+      - name: Confirm platform deployment scope
+        id: scope
+        working-directory: .
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: bash .github/scripts/deployment-source.sh scope gcp
+      - name: Verify the source and deployment environments
+        if: steps.scope.outputs.deploy == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 gcp/scripts/deploy.py source
@@ -47,6 +65,7 @@ jobs:
   check-deployment-trust:
     name: check-deployment-trust
     needs: check-deployment-source
+    if: needs.check-deployment-source.outputs.deploy == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: gcp-production-plan

@@ -48,7 +48,7 @@ else
     fail 'Set a valid BUDGET_ALERT_EMAIL secret in production-plan before adding budget alerts.'
 fi
 unset BUDGET_ALERT_EMAIL
-require_current_main
+require_current_aws_source
 arn=$(aws cloudformation create-change-set \
   --stack-name "$stack" --change-set-name "$name" --change-set-type "$change_set_type" \
   --description "$(change_set_description "$operation")" --template-body "file://$template" \
@@ -69,7 +69,7 @@ if [[ "$waited" == false ]]; then
     .Status == "FAILED" and ((.StatusReason // "") |
       startswith("The submitted information didn\u0027t contain changes.") or startswith("No updates are to be performed"))
   ' "$plan" > /dev/null; then
-    printf '## Infrastructure plan\n\n%s has no changes.\n' "$stack" >> "$GITHUB_STEP_SUMMARY"
+    printf '## Infrastructure plan\n\n%s has no changes. Approval and apply are skipped.\n' "$stack" >> "$GITHUB_STEP_SUMMARY"
     echo 'has_changes=false' >> "$GITHUB_OUTPUT"
     exit 0
   fi
@@ -95,7 +95,7 @@ digest=$(sha256 "$manifest")
     else .Changes[].ResourceChange | "| \(.Action) | \(.LogicalResourceId) | \(.ResourceType) | \(.Replacement // "n/a") |"
     end
   ' "$plan"
-  printf '\nReview this named change set in CloudFormation before approving production.\n'
+  printf '\nApply waits for production approval. Review this named change set in CloudFormation before approving.\n'
   jq -r '
     def usd: split(",") | map(("00" + .) | "\(.[0:-2] | tonumber).\(.[-2:])") | join(", $");
     (.Resources[] | select(.Type == "AWS::Lambda::Function") | .Properties.Environment.Variables) as $vars |

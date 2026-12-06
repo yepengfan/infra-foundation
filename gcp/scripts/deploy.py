@@ -49,15 +49,15 @@ def github_api(path, message, **params):
 
 
 def github_gate():
-    require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-            and os.environ["GITHUB_REF"] == "refs/heads/main",
-            "Dispatch the GCP deployment from main.")
     sha = os.environ["SOURCE_SHA"]
     head = command(["git", "-C", str(ROOT.parent), "rev-parse", "HEAD"],
                    "Could not verify the checked-out GCP deployment revision.")
-    main_ref = github_api("git/ref/heads/main", "Could not verify the current main revision.")
-    require(head.stdout.decode().strip() == sha == main_ref["object"]["sha"],
-            "The validated GCP deployment commit must match the current main revision.")
+    require(head.stdout.decode().strip() == sha,
+            "The checked-out commit differs from the validated revision.")
+    source_check = ROOT.parent / ".github/scripts/deployment-source.sh"
+    result = command(["bash", str(source_check), "current", "gcp"],
+                     "Could not verify the GCP deployment source.", success=(0, 1))
+    require(result.returncode == 0, result.stderr.decode().strip())
 
     for stage, environment in SPEC["identities"].items():
         failure = "Configure the GCP deployment environment protections in gcp/docs/deployment.md."
@@ -79,14 +79,6 @@ def github_gate():
             require(settings["can_admins_bypass"] is False
                     and reviewers == [("User", os.environ["GITHUB_REPOSITORY_OWNER"])],
                     failure)
-
-    workflow = Path(SPEC["workflow"]).name
-    runs = github_api(f"actions/workflows/{workflow}/runs", "Could not verify the latest GCP deployment run.",
-                      branch="main", event="workflow_dispatch", per_page=1)["workflow_runs"]
-    require(runs and (
-        str(runs[0]["id"]), str(runs[0]["run_attempt"]), runs[0]["head_sha"]
-    ) == (os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], sha),
-        "A newer GCP deployment run or attempt superseded this one. Start a new run from main.")
 
 
 def google_request(token, url, message, body=None, as_json=True, *, method=None):
@@ -269,11 +261,12 @@ class Deployment:
                    digest=self.digest(data, state_generation),
                    planned_at=str(int(time.time())))
 
-        summary = ("No Terraform changes. No approval or apply is required." if action == "no-op"
-                   else f"Terraform will {action} the monthly billing budget. Apply requires approval.")
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            stream.write(f"### GCP platform plan\n\n{summary}\n\n"
-                         "Account-wide monthly spend, AUD 1.00, 100% actual spend after credits.\n")
+        plan_summary = ("No Terraform changes. No approval or apply is required." if action == "no-op"
+                        else "| Action | Resource |\n| --- | --- |\n"
+                             f"| {action} | `google_billing_budget.account_monthly` |\n\n"
+                             "Apply waits for `gcp-production` approval.")
+        summary(f"### GCP platform plan\n\nCommit `{self.sha}`\n\n{plan_summary}\n\n"
+                "Account-wide monthly spend, AUD 1.00, 100% actual spend after credits.")
 
     def apply(self, path):
         generation = os.environ["PLAN_GENERATION"]
@@ -300,6 +293,7 @@ class Deployment:
         tf("apply", "-input=false", "-no-color", "-lock-timeout=2m", str(path),
            message="The saved Terraform plan failed or became stale. Review state and start a new run.")
         print("Applied the reviewed GCP Terraform plan.")
+        summary("Applied the reviewed GCP Terraform plan.")
 
 
 def reviewed_budget_action(plan, billing_account):
@@ -349,10 +343,17 @@ def output(**values):
             stream.write(f"{name}={value}\n")
 
 
+def summary(message):
+    if path := os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(message + "\n")
+
+
 def main(stage):
     os.umask(0o077)
     github_gate()
     if stage == "source":
+        summary(f"Validated GCP source `{os.environ['SOURCE_SHA']}` and checked deployment environment protections.")
         return
     deployment = Deployment()
     deployment.check_trust()
@@ -361,14 +362,17 @@ def main(stage):
             deployment.plan(Path(temp) / "approved.tfplan")
         elif stage == "apply":
             deployment.apply(Path(temp) / "approved.tfplan")
+        elif stage == "trust":
+            summary("The deployed GCP identities and bucket policies match the reviewed bootstrap.")
         else:
-            require(stage == "trust", "Unknown deployment stage.")
+            raise DeploymentError("Unknown deployment stage.")
 
 
 if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except DeploymentError as error:
+        summary(f"### GCP deployment failed\n\n{error}")
         sys.exit(str(error))
     except (KeyError, TypeError, ValueError, OSError, IndexError):
         sys.exit("Could not verify or execute the GCP deployment. Check the private deployment configuration.")

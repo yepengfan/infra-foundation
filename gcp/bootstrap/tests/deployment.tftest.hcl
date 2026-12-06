@@ -30,6 +30,16 @@ run "plan_the_administrator_bootstrap" {
   }
 
   assert {
+    condition = alltrue([for provider in google_iam_workload_identity_pool_provider.github :
+      strcontains(provider.attribute_condition, "assertion.event_name in [\"push\", \"workflow_dispatch\"]")
+      && strcontains(provider.attribute_condition, "assertion.repository_id == \"1234\"")
+      && strcontains(provider.attribute_condition, "assertion.workflow_ref == \"fixture/platform/.github/workflows/deploy-gcp.yml@refs/heads/main\"")
+      && strcontains(provider.attribute_condition, "assertion.workflow_sha == assertion.sha")
+    ])
+    error_message = "Both providers must pin the repository, workflow and revision while allowing only main pushes and dispatches."
+  }
+
+  assert {
     condition = (
       alltrue([for bucket in google_storage_bucket.deployment :
         bucket.public_access_prevention == "enforced" && bucket.uniform_bucket_level_access

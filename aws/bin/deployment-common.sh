@@ -2,6 +2,9 @@
 # Shared CloudFormation plan identity and validation.
 fail() {
   printf '%s\n' "$1" >&2
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '### AWS deployment failed\n\n%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  fi
   exit 1
 }
 
@@ -9,9 +12,8 @@ stack=InfraFoundation
 prefix=infra-foundation
 template="cdk.out/$stack.template.json"
 
-require_current_main() {
-  [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha' 2>/dev/null)" == "$SOURCE_SHA" ]] ||
-    fail 'The validated commit must match the current main revision.'
+require_current_aws_source() {
+  bash "$(dirname "${BASH_SOURCE[0]}")/../../.github/scripts/deployment-source.sh" current aws
 }
 
 sha256() {

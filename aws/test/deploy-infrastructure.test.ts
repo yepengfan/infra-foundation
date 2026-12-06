@@ -59,12 +59,16 @@ switch (tool) {
     fs.copyFileSync('trust-template.json', path.join(value('--output'), '${trustStack}.template.json'));
     break;
   case 'git':
-    console.log(fixture.head ?? process.env.SOURCE_SHA);
+    if (args[0] === 'diff') process.exitCode = fixture.samePlatformInputs ? 0 : 1;
+    else if (args[0] === 'rev-parse') console.log(fixture.head ?? process.env.SOURCE_SHA);
     break;
   case 'gh': {
     const endpoint = args[1];
     if (endpoint.endsWith('/git/ref/heads/main')) {
       console.log(fixture.main ?? process.env.SOURCE_SHA);
+    } else if (endpoint.includes('/actions/workflows/deploy-aws.yml/runs?')) {
+      console.log([fixture.latestRun ?? process.env.GITHUB_RUN_ID,
+        process.env.GITHUB_RUN_ATTEMPT, process.env.SOURCE_SHA].join(String.fromCharCode(9)));
     } else if (fixture.missingEnvironment && endpoint.endsWith('/' + fixture.missingEnvironment)) {
       process.exitCode = 1;
     } else if (endpoint.includes('/deployment-branch-policies?')) {
@@ -216,6 +220,8 @@ function run(script: string, args: string[] = [], overrides: Record<string, stri
       GITHUB_REPOSITORY_ID: '123',
       GITHUB_RUN_ID: '456',
       GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_REF: 'refs/heads/main',
+      GITHUB_EVENT_NAME: 'push',
       GITHUB_SERVER_URL: 'https://github.com',
       GITHUB_OUTPUT: path.join(workdir, 'output'),
       GITHUB_STEP_SUMMARY: path.join(workdir, 'summary'),
@@ -284,7 +290,7 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
     const result = run('check-foundation.sh', ['preflight']);
     expect(result.status, result.stderr).toBe(0);
     expect(read('output')).toBe('trust_status=match\n');
-    expect(fs.existsSync(path.join(workdir, 'summary'))).toBe(false);
+    expect(read('summary')).toContain('matches the reviewed revision');
     expect(calls().filter(({ tool }) => tool === 'aws').map(({ args }) => args[1])).toEqual(['get-template']);
   });
 
@@ -316,7 +322,8 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(message);
     expect(fs.existsSync(path.join(workdir, 'output'))).toBe(false);
-    expect(fs.existsSync(path.join(workdir, 'summary'))).toBe(false);
+    expect(read('summary')).toContain(message);
+    assertSafeOutput(read('summary'));
     assertSafeOutput(result.stdout + result.stderr);
   });
 
@@ -406,6 +413,7 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
 
   it.each([
     [{ main: 'b'.repeat(40) }, 'current main revision'],
+    [{ latestRun: '457' }, 'superseded this one'],
     [{ nativeTemplate: { Resources: {} } }, 'CloudFormation template differs'],
     [{ changeSet: { ExecutionStatus: 'OBSOLETE' } }, 'no longer available'],
     [{ changeSet: { Description: 'unbound change set' } }, 'no longer available'],
@@ -416,6 +424,17 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(message);
     expect(calls().map(({ args }) => args[1])).not.toContain('execute-change-set');
+  });
+
+  it('requires a fresh change set after a rerun before contacting AWS', () => {
+    expect(plan().status).toBe(0);
+    const originalCalls = calls();
+    const result = run('apply-infrastructure.sh', ['plan.json'], {
+      PLAN_DIGEST: planDigest(), GITHUB_RUN_ATTEMPT: '2',
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Reviewed plan does not match this deployment run');
+    expect(calls()).toEqual(originalCalls);
   });
 
   it('rejects a different Lambda package version before contacting AWS', () => {

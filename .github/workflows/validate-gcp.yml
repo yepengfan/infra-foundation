@@ -4,14 +4,10 @@ on:
   pull_request:
     paths:
       - 'gcp/**'
+      - '!gcp/**/*.md'
       - '.github/workflows/deploy-gcp.yml'
       - '.github/workflows/validate-gcp.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'gcp/**'
-      - '.github/workflows/deploy-gcp.yml'
-      - '.github/workflows/validate-gcp.yml'
+      - '.github/scripts/deployment-source.sh'
   workflow_call:
 
 permissions:
@@ -19,7 +15,7 @@ permissions:
 
 jobs:
   lint-deployment-workflows:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/ci.yml
 
   verify-gcp:

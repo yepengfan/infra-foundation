@@ -4,11 +4,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/deployment-common.sh"
 
 [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || fail 'The checked-out commit differs from the validated revision.'
-require_current_main
-
-if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
-  fail 'Run the deployment workflow manually from main.'
-fi
+require_current_aws_source
 
 environment_ready() {
   local name=$1 endpoint settings policies

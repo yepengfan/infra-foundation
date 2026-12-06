@@ -65,29 +65,20 @@ class DeployTest(unittest.TestCase):
             self.deployment = deploy.Deployment()
         self.state = self.enterContext(patch.object(deploy.Deployment, "state_generation", return_value="555"))
 
-    def test_source_gate_requires_latest_run_attempt(self):
-        record = {"id": 42, "run_attempt": 1, "head_sha": ENV["SOURCE_SHA"]}
-        self.github_gate(record)
-        for invalid in ({**record, "id": 43}, {**record, "run_attempt": 2},
-                        {**record, "head_sha": "b" * 40}):
-            with self.subTest(invalid=invalid):
-                with self.assertRaisesRegex(deploy.DeploymentError, "superseded"):
-                    self.github_gate(invalid)
+    def test_source_gate_checks_freshness(self):
+        self.github_gate()
+        with self.assertRaisesRegex(deploy.DeploymentError, "superseded"):
+            self.github_gate(source_error="A newer platform deployment run superseded this one.")
 
     def test_source_gate_requires_current_main_and_protection_after_same_run_validation(self):
-        record = {"id": 42, "run_attempt": 1, "head_sha": ENV["SOURCE_SHA"]}
-        with self.assertRaisesRegex(deploy.DeploymentError, "current main revision"):
-            self.github_gate(record, main_sha="b" * 40)
+        with self.assertRaisesRegex(deploy.DeploymentError, "validated revision"):
+            self.github_gate(head="b" * 40)
         with self.assertRaisesRegex(deploy.DeploymentError, "environment protections"):
-            self.github_gate(record, bypass=True)
+            self.github_gate(bypass=True)
         with self.assertRaisesRegex(deploy.DeploymentError, "environment protections"):
-            self.github_gate(record, rule_type="tag")
-        with patch.dict(os.environ, {"GITHUB_REF": "refs/heads/topic"}):
-            with self.assertRaisesRegex(deploy.DeploymentError, "from main"):
-                self.github_gate(record)
+            self.github_gate(rule_type="tag")
 
-    def github_gate(self, latest, *, main_sha=ENV["SOURCE_SHA"], bypass=False, rule_type="branch"):
-        sha = ENV["SOURCE_SHA"]
+    def github_gate(self, *, head=ENV["SOURCE_SHA"], source_error="", bypass=False, rule_type="branch"):
         environment = {
             "deployment_branch_policy": {"custom_branch_policies": True},
             "can_admins_bypass": bypass,
@@ -96,17 +87,18 @@ class DeployTest(unittest.TestCase):
         }
         policy = {"total_count": 1, "branch_policies": [{"name": "main", "type": rule_type}]}
         routes = {
-            "/git/ref/heads/main": {"object": {"sha": main_sha}},
-            "/actions/workflows/deploy-gcp.yml/runs": {"workflow_runs": [latest]},
             "/environments/gcp-production-plan": environment,
             "/environments/gcp-production-plan/deployment-branch-policies": policy,
             "/environments/gcp-production": environment,
             "/environments/gcp-production/deployment-branch-policies": policy,
         }
 
-        def run(args, *_):
+        def run(args, *_, **_kwargs):
             if args[0] == "git":
-                return subprocess.CompletedProcess([], 0, sha.encode(), b"")
+                return subprocess.CompletedProcess([], 0, head.encode(), b"")
+            if args[0] == "bash":
+                self.assertEqual(args[-2:], ["current", "gcp"])
+                return subprocess.CompletedProcess([], int(bool(source_error)), b"", source_error.encode())
             endpoint = urlsplit(args[-1])
             self.assertEqual(args[:2], ["gh", "api"])
             return result(data=routes[endpoint.path.removeprefix("repos/fixture/platform")])

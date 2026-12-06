@@ -5,11 +5,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/deployment-common.sh"
 
 manifest=${1:?Provide the reviewed plan manifest path}
 [[ "$(sha256 "$manifest")" == "$PLAN_DIGEST" ]] || fail 'Reviewed plan digest mismatch.'
-jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY_ID" --arg run "$GITHUB_RUN_ID" \
+jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY_ID" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
   --arg stack "$stack" --arg prefix "$prefix" '
   .schemaVersion == 1 and .sourceSha == $sha and .repositoryId == $repo and .runId == $run and .stack == $stack and
   (.operation == "create" or .operation == "update") and
-  (.changeSet | test("^" + $prefix + "-(create|update)-" + $run + "-[0-9]+/[a-zA-Z0-9-]+$")) and
+  (.changeSet | test("^" + $prefix + "-(create|update)-" + $run + "-" + $attempt + "/[a-zA-Z0-9-]+$")) and
   (.templateDigest | test("^[a-f0-9]{64}$"))
 ' "$manifest" > /dev/null || fail 'Reviewed plan does not match this deployment run.'
 
@@ -38,7 +38,7 @@ if ! aws cloudformation get-template --change-set-name "$arn" --template-stage O
   fail 'CloudFormation template differs from the reviewed plan.'
 fi
 
-require_current_main
+require_current_aws_source
 
 aws cloudformation update-termination-protection --enable-termination-protection --stack-name "$stack" > /dev/null 2>&1 ||
   fail 'Could not enable termination protection. No change set was executed.'
