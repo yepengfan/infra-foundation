@@ -240,7 +240,7 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     expect(read('output')).toContain('has_changes=true');
     const summary = read('summary');
     expect(summary).toContain(`| ${action} | Mail | AWS::Route53::RecordSet | False |`);
-    const recoveryUrl = `https://github.com/yepengfan/infra-foundation/blob/${source}/docs/recovery.md`;
+    const recoveryUrl = `https://github.com/yepengfan/infra-foundation/blob/${source}/aws/docs/recovery.md`;
     expect(summary.split('\n').filter((line) => line.startsWith('> '))).toEqual(operation === 'create'
       ? [`> **CREATE:** Leave existing DNS records in place. [Post-deploy checks and recovery](${recoveryUrl})`]
       : []);

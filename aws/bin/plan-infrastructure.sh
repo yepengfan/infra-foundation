@@ -83,7 +83,7 @@ digest=$(sha256 "$manifest")
   ' "$plan"
   printf '\nReview this named change set in CloudFormation before approving production.\n'
   if [[ "$operation" == create ]]; then
-    printf '\n> **CREATE:** Leave existing DNS records in place. [Post-deploy checks and recovery](https://github.com/%s/blob/%s/docs/recovery.md)\n' \
+    printf '\n> **CREATE:** Leave existing DNS records in place. [Post-deploy checks and recovery](https://github.com/%s/blob/%s/aws/docs/recovery.md)\n' \
       "$GITHUB_REPOSITORY" "$SOURCE_SHA"
   fi
 } >> "$GITHUB_STEP_SUMMARY"
