@@ -5,6 +5,8 @@ The account-wide AUD 1.00 monthly budget landed in PR #14 before this deployment
 ## One-time administrator setup
 
 1. Use a dedicated Google Cloud project linked to the target Cloud Billing account. Restrict project and inherited IAM to trusted administrators. The bootstrap operator needs project permissions to enable services and manage Storage, service accounts, custom roles and Workload Identity Federation, plus permission to manage IAM on the target billing account. For an organization-owned billing account, the operator also needs permission to create organization custom roles.
+   - Before applying bootstrap, verify that the operator inherits `storage.buckets.get`, `storage.buckets.getIamPolicy`, and `storage.buckets.setIamPolicy` on both deployment buckets independently of their bucket IAM policies. A project Owner may have bucket access through the default `projectOwner` bucket bindings. Terraform replaces those bindings with the reviewed deployment bindings. Use an existing administrator with the required inherited access or have the project IAM administrator approve a scoped grant before bootstrap. Keep operator grants out of the authoritative bucket policies so the workflow's exact-policy check remains valid.
+   - Backend initialization requires `storage.objects.list` on the state bucket, `storage.objects.get` and `storage.objects.create` for `platform/default.tfstate`, and `storage.objects.get`, `storage.objects.create`, and `storage.objects.delete` for `platform/default.tflock`. Limit the backend initialization grant to the state bucket and these object paths.
 2. Sign in with administrator Application Default Credentials in a private terminal. Set the following Terraform inputs in a private environment or ignored variable file.
    - `project_id` is the deployment project. Export it as `TF_VAR_project_id` for the commands below.
    - `repository` and `repository_id` are the full GitHub repository name and immutable ID. Read the ID with `gh api "repos/$GITHUB_REPOSITORY" --jq .id` after setting `GITHUB_REPOSITORY` to the repository name.
@@ -35,6 +37,22 @@ The account-wide AUD 1.00 monthly budget landed in PR #14 before this deployment
 5. In **Settings → Environments**, create `gcp-production-plan` and `gcp-production`. Set each to **Selected branches and tags** with one **Branch** rule for `main`. Set the repository owner as the sole required reviewer of `gcp-production` and disable administrator bypass. Leave self-review permitted if the owner dispatches and approves their own run. In each environment add the same secrets `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER` (from the bootstrap output), and `GCP_BILLING_ACCOUNT_ID`.
 
 See [Cloud Billing API permissions](https://docs.cloud.google.com/billing/docs/access-control) and [Google Cloud's deployment federation guide](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines) for administrator access details.
+
+## Recover bucket IAM after a failed bootstrap
+
+The provider writes the whole bucket policy before reading it back. A permission error during readback can therefore leave a live policy and a tainted Terraform entry. A new apply while the entry is tainted can replace the policy.
+
+1. Keep the existing bootstrap state and back it up privately. Use the intended administrator identity to test effective access and read both live bucket policies at policy version 3. If access is denied, use an identity with existing inherited access or obtain a separately approved, scoped inherited grant. Reading and reconciling matching policies requires bucket metadata and policy read access. Policy write access is needed only if the live policy must change.
+2. Compare both policies with the reviewed bucket grants in [deployment.json](../bootstrap/deployment.json), including members and object conditions. If a policy differs, review the exact correction before changing the live policy or its Terraform state. If the policies match and the two policy entries are tainted, clear only the taint markers in the existing local bootstrap state. Set `BOOTSTRAP_STATE` to its private absolute path.
+
+   ```sh
+   terraform -chdir=gcp/bootstrap untaint -state="$BOOTSTRAP_STATE" \
+     'google_storage_bucket_iam_policy.deployment["state"]'
+   terraform -chdir=gcp/bootstrap untaint -state="$BOOTSTRAP_STATE" \
+     'google_storage_bucket_iam_policy.deployment["plans"]'
+   ```
+
+3. Run a fresh bootstrap plan against that state and verify that neither bucket nor either bucket policy would change. Once the backend operator has the required object access, initialize the default workspace as described above.
 
 ## Run and review
 
