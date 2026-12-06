@@ -42,3 +42,17 @@ jobs:
         working-directory: .
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: npm run audit:ci
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.14.3
+          terraform_wrapper: false
+      - name: Validate GCP Terraform and exercise deployment failures offline
+        working-directory: .
+        run: |
+          terraform -chdir=gcp fmt -check -recursive
+          terraform -chdir=gcp init -backend=false -lockfile=readonly
+          terraform -chdir=gcp validate
+          terraform -chdir=gcp test
+          terraform -chdir=gcp/bootstrap init -backend=false -lockfile=readonly
+          terraform -chdir=gcp/bootstrap validate
+          python3 -B -m unittest discover -s gcp/tests

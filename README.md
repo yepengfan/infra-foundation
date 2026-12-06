@@ -15,3 +15,5 @@ Shared infrastructure for yepengfan.com, organized by platform.
 4. `apply` executes the reviewed plan after approval and rechecks the deployment prerequisites.
 
 See the [AWS deployment guide](aws/docs/github-actions.md) for the trust comparison, permissions, and administrator update instructions.
+
+Use [Deploy GCP platform](gcp/docs/deployment.md) to review and apply the separate Google Cloud Terraform configuration from GitHub Actions.

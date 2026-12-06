@@ -10,3 +10,5 @@ cdk.context.json
 cdk-outputs*.json
 *.log
 .DS_Store
+gha-creds-*.json
+__pycache__/

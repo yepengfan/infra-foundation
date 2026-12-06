@@ -1,0 +1,9 @@
+assertion.repository_id == "${repository_id}" &&
+assertion.repository == "${repository}" &&
+assertion.ref == "refs/heads/main" &&
+assertion.workflow_ref == "${repository}/${workflow}@refs/heads/main" &&
+(!has(assertion.job_workflow_ref) || assertion.job_workflow_ref == assertion.workflow_ref) &&
+assertion.workflow_sha == assertion.sha &&
+assertion.event_name == "workflow_dispatch" &&
+assertion.environment == "${environment}" &&
+assertion.runner_environment == "github-hosted"
