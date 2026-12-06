@@ -1,11 +1,11 @@
 # infra-foundation
 
-Shared infrastructure for yepengfan.com, organized by platform.
+Shared AWS and GCP foundations for yepengfan.com.
 
-| Platform | Scope |
+| Platform foundation | Currently managed capabilities |
 | --- | --- |
-| [AWS](aws/README.md) | Route 53 mail records, ACM certificate, SSM parameters, monthly spend alerts, and GitHub Actions deployment roles |
-| [GCP](gcp/README.md) | Monthly Cloud Billing account-wide spend alert |
+| [AWS Foundation](aws/README.md) | Route 53 mail records, ACM certificate, SSM parameters, monthly spend alerts, and GitHub Actions deployment roles |
+| [GCP Foundation](gcp/README.md) | Account-wide Cloud Billing alerts |
 
 ## Deployment stages
 
