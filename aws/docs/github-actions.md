@@ -2,7 +2,7 @@
 
 `InfraFoundationGitHubTrust` grants GitHub Actions access to the existing AWS OIDC provider. The **plan** role creates unexecuted change sets for `InfraFoundation` using the dedicated CloudFormation execution role. The **apply** role inspects and executes those change sets and sets termination protection.
 
-Both roles require the immutable subject for `yepengfan/infra-foundation` and their exact GitHub environment. They obtain the hosted zone ID from the trust stack's `HostedZoneId` output. Both jobs can read the trust stack template and require it to match the reviewed source before using deployment assets.
+Both roles require the immutable subject for `yepengfan/infra-foundation` and their exact GitHub environment. The jobs obtain the hosted zone ID from the trust stack's `HostedZoneId` output. The **preflight-check** job uses the existing plan role with a session policy limited to reading that stack and its template. Plan and apply independently recheck the deployed template against the reviewed source before using deployment assets.
 
 CloudFormation can manage the apex MX and SPF, the DMARC TXT, and the apex ACM validation CNAME in the existing hosted zone. It can request public DNS-validated certificates for `yepengfan.com` and `*.yepengfan.com` in the target region. ACM assigns the certificate ARN during creation and exposes no domain filter for certificate reads or tagging. The role can read metadata and tags and apply the foundation and CloudFormation tags to certificates in the account and region that have no conflicting foundation owner tag. Certificate option updates and tag removal require the foundation owner tag. An operator handles any deletion of a retained certificate. [ACM IAM actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_acm.html)
 
@@ -12,15 +12,15 @@ The trust stack also owns the private, versioned S3 bucket for deployment packag
 
 The workflow acknowledges named IAM because the evaluator role is part of InfraFoundation. CloudFormation accepts IAM capabilities or a ResourceTypes list on a change set. Both jobs instead validate the native resource type allowlist from the synthesized template, while IAM restricts the stack, change set names, execution role, and service permissions. [CloudFormation API](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateChangeSet.html)
 
-## One-time trust stack update in the browser
+## Update the trust stack in the AWS Console
 
-This update assumes the earlier opt-in `InfraFoundationBudgetDeployment` and `InfraFoundationBudgetAlerts` stacks were never deployed in this account. Confirm both are absent in the CloudFormation console. If either exists, pause for a migration plan before applying this update. The named monthly budget can belong to only one stack.
+For the first consolidated budget deployment, confirm the earlier opt-in `InfraFoundationBudgetDeployment` and `InfraFoundationBudgetAlerts` stacks are absent in the CloudFormation console. If either exists, pause for a migration plan before applying the update. The named monthly budget can belong to only one stack.
 
 1. In GitHub, open the successful **validate** run for the reviewed commit on **main**. Download the **InfraFoundationGitHubTrust-template** artifact and unzip it. It contains the CDK-synthesized JSON for ap-southeast-2 and uses the AWS account of the selected stack. The same artifact is available on the PR's validate run for review.
 2. Sign in to the AWS Console as a human administrator and select **Asia Pacific (Sydney)**. Open **CloudFormation > Stacks > InfraFoundationGitHubTrust > Outputs** and copy the current **HostedZoneId** privately.
 3. Create an **update change set** on that existing stack. Select **Replace current template**, upload `InfraFoundationGitHubTrust.template.json`, and use the copied **HostedZoneId** as **ExistingHostedZoneId**. Acknowledge the named IAM resources. Use the existing administrative deployment authority for this update.
-4. Inspect the change set. Expect in-place policy changes to the three existing named roles and additions for the deployment bucket, its TLS policy, and the evaluator boundary. Stop if any existing role shows removal or replacement. Execute the change set and wait for **UPDATE_COMPLETE**. Verify the four existing outputs, including **HostedZoneId**, and confirm termination protection is enabled.
-5. Set the recipient secret described below. In GitHub, rerun the **plan and apply** run for the current main revision, or start a new **plan and apply** run on **main** after its **validate** run succeeds. If the automatic run reached the trust check before the console update, it stops before uploading a ZIP or creating a change set. The workflow has read access to the trust stack and only writes change sets for InfraFoundation.
+4. Inspect the change set against the reviewed template. For the consolidated budget rollout, expect in-place policy changes to the three named roles and additions for the deployment bucket, its TLS policy, and the evaluator boundary. Stop if any existing role shows removal or replacement. Execute the change set and wait for **UPDATE_COMPLETE**. Verify the four existing outputs, including **HostedZoneId**, and confirm termination protection is enabled.
+5. Set the recipient secret described below before the first budget deployment. In GitHub, use **Re-run all jobs** on the **plan and apply** run for the current main revision, or start a new **plan and apply** run on **main** after its **validate** run succeeds.
 
 Repeat the console review for any future trust template change. CloudFormation uses the existing GitHub OIDC provider.
 
@@ -43,7 +43,7 @@ Use GitHub's default immutable OIDC subject format with the prefix in [`config/g
 
 ## Review and approve a deployment
 
-1. Open **Actions > plan and apply** after `validate` succeeds on a push to `main`. The workflow checks both environments and the current revision before signing in to AWS. Plan stops if it cannot assume the plan role or if the deployed IAM trust stack differs from the source.
+1. Open **Actions > plan and apply** after `validate` succeeds on a push to `main`. Automatic and manual runs check both environments and the current revision before signing in to AWS. If **preflight-check** confirms a trust template mismatch, the run summary reports **Deployment skipped** and links to the template artifact's validate run and the instructions above. Plan and apply are skipped before a package upload, change set creation, or production approval. Invalid inputs, AWS access errors, and templates that cannot be compared fail the run.
 2. Review the plan in the run summary. It lists the change set name, resource actions, and manifest digest. Use the name to inspect the change set in the CloudFormation console. If the plan has no changes, the run ends without requesting approval.
 3. In GitHub Actions, select **Review deployments**, choose `production`, and approve. Apply rechecks `main` and verifies trust, the S3 package checksum and version, the manifest, and the native CloudFormation template before executing the reviewed change set. [Post-deploy checks and recovery](recovery.md)
 

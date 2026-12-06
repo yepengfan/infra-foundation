@@ -12,6 +12,30 @@ function runSessionSettings(args: string[], env: Record<string, string | undefin
 }
 
 describe('bin/github-session-settings.ts', () => {
+  it('uses the existing plan role for preflight without exposing execution-role settings', () => {
+    const result = runSessionSettings(['preflight'], {
+      AWS_ACCOUNT_ID: '111122223333',
+      AWS_REGION: 'ap-southeast-2',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe('role_arn=arn:aws:iam::111122223333:role/infra-foundation-ap-southeast-2-plan');
+  });
+
+  it.each([
+    { BUDGET_RENEWAL_MONTH: 'private-invalid-value' },
+    { BUDGET_THRESHOLDS: '{"private-invalid-value":["1","2"]}' },
+  ])('fails preflight on invalid budget inputs without logging their values', (inputs) => {
+    const result = runSessionSettings(['preflight'], {
+      AWS_ACCOUNT_ID: '111122223333',
+      AWS_REGION: 'ap-southeast-2',
+      ...inputs,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('Invalid budget settings');
+    expect(result.stderr).not.toContain('private-invalid-value');
+  });
+
   it('outputs plan role ARN and execution role ARN', () => {
     const result = runSessionSettings(['plan'], {
       AWS_ACCOUNT_ID: '111122223333',

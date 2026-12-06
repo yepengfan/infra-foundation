@@ -12,7 +12,14 @@ const region = 'ap-southeast-2';
 const zone = 'Z0123456789ABCDEFGH';
 const stack = 'InfraFoundation';
 const trustStack = 'InfraFoundationGitHubTrust';
-const trustTemplate = { Outputs: { HostedZoneId: { Value: zone } } };
+const staleTrustTemplate = {
+  Resources: { PlanRole: { Type: 'AWS::IAM::Role' } },
+  Outputs: { HostedZoneId: { Value: zone } },
+};
+const trustTemplate = {
+  ...staleTrustTemplate,
+  Resources: { ...staleTrustTemplate.Resources, DeploymentBucket: { Type: 'AWS::S3::Bucket' } },
+};
 
 const arn = (operation: string) =>
   `arn:aws:cloudformation:${region}:${account}:changeSet/infra-foundation-${operation}-456-1/test-id`;
@@ -45,6 +52,10 @@ switch (tool) {
     json({ key: process.env.BUDGET_ASSET_KEY, version: process.env.BUDGET_ASSET_VERSION });
     break;
   case 'npx':
+    if (fixture.trustSynthFailed) {
+      console.error('private synthesis diagnostics: ${zone}');
+      process.exit(1);
+    }
     fs.copyFileSync('trust-template.json', path.join(value('--output'), '${trustStack}.template.json'));
     break;
   case 'git':
@@ -55,7 +66,7 @@ switch (tool) {
     if (endpoint.endsWith('/git/ref/heads/main')) {
       console.log(fixture.main ?? process.env.SOURCE_SHA);
     } else if (args.includes('repos/yepengfan/infra-foundation/actions/workflows/validate.yml/runs')) {
-      json({ workflow_runs: [{ head_sha: process.env.SOURCE_SHA, conclusion: fixture.validation ?? 'success' }] });
+      json({ workflow_runs: [{ id: 789, head_sha: process.env.SOURCE_SHA, conclusion: fixture.validation ?? 'success' }] });
     } else if (fixture.missingEnvironment && endpoint.endsWith('/' + fixture.missingEnvironment)) {
       process.exitCode = 1;
     } else if (endpoint.includes('/deployment-branch-policies?')) {
@@ -133,10 +144,15 @@ switch (tool) {
         break;
       }
       case 'get-template': {
-        const native = value('--stack-name') === '${trustStack}'
+        const isTrust = value('--stack-name') === '${trustStack}';
+        if (isTrust && fixture.trustReadFailed) {
+          console.error('private AWS diagnostics: ${account}');
+          process.exit(1);
+        }
+        const native = isTrust
           ? (fixture.trustTemplate ?? ${JSON.stringify(trustTemplate)})
           : (fixture.nativeTemplate ?? ${JSON.stringify(template)});
-        json(JSON.stringify(native));
+        json(isTrust && fixture.trustObject ? native : JSON.stringify(native));
         break;
       }
       case 'wait':
@@ -202,6 +218,7 @@ function run(script: string, args: string[] = [], overrides: Record<string, stri
       GITHUB_REPOSITORY_ID: '123',
       GITHUB_RUN_ID: '456',
       GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_SERVER_URL: 'https://github.com',
       GITHUB_OUTPUT: path.join(workdir, 'output'),
       GITHUB_STEP_SUMMARY: path.join(workdir, 'summary'),
       ...overrides,
@@ -257,11 +274,52 @@ describe('IAM foundation prerequisites', { timeout: 30_000 }, () => {
     });
     expect(run('check-foundation.sh').status).toBe(0);
 
-    configure({ trustTemplate: { Resources: {} } });
+    configure({ trustTemplate: staleTrustTemplate });
     const mismatch = run('check-foundation.sh');
     expect(mismatch.status).not.toBe(0);
     expect(mismatch.stderr).toContain('Apply the IAM foundation');
     assertSafeOutput(mismatch.stderr);
+  });
+
+  it.each([false, true])('passes a matching template from AWS as a string or object (%s)', (trustObject) => {
+    configure({ trustObject });
+    const result = run('check-foundation.sh', ['preflight']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(read('output')).toBe('trust_status=match\n');
+    expect(fs.existsSync(path.join(workdir, 'summary'))).toBe(false);
+    expect(calls().filter(({ tool }) => tool === 'aws').map(({ args }) => args[1])).toEqual(['get-template']);
+  });
+
+  it('skips the deployment when the deployed trust stack has the pre-budget template', () => {
+    configure({ trustTemplate: staleTrustTemplate });
+    const result = run('check-foundation.sh', ['preflight'], { VALIDATE_RUN_ID: '789' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(read('output')).toBe('trust_status=stale\n');
+    const summary = read('summary');
+    const repo = 'https://github.com/yepengfan/infra-foundation';
+    expect(summary).toContain('Deployment skipped');
+    expect(summary).toContain('InfraFoundationGitHubTrust-template');
+    expect(summary).toContain(`${repo}/actions/runs/789#artifacts`);
+    expect(summary).toContain(`${repo}/blob/${source}/aws/docs/github-actions.md#update-the-trust-stack-in-the-aws-console`);
+    expect(summary).toContain(`${repo}/actions/runs/456`);
+    expect(summary).toContain(`${repo}/actions/workflows/plan-and-apply.yml`);
+    assertSafeOutput(summary + result.stdout + result.stderr);
+    expect(calls().filter(({ tool }) => tool === 'aws').map(({ args }) => args[1])).toEqual(['get-template']);
+  });
+
+  it.each([
+    [{ trustReadFailed: true }, 'Could not read the deployed IAM foundation'],
+    [{ trustSynthFailed: true }, 'Could not synthesize the expected IAM foundation'],
+    [{ trustTemplate: 'not a JSON template' }, 'Could not compare'],
+    [{ trustTemplate: { Resources: {} } }, 'Could not compare'],
+  ])('fails preflight on uncertainty (%o)', (fixture, message) => {
+    configure(fixture);
+    const result = run('check-foundation.sh', ['preflight'], { VALIDATE_RUN_ID: '789' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(fs.existsSync(path.join(workdir, 'output'))).toBe(false);
+    expect(fs.existsSync(path.join(workdir, 'summary'))).toBe(false);
+    assertSafeOutput(result.stdout + result.stderr);
   });
 
   it('fails on missing hosted-zone output without printing the AWS response', () => {
@@ -380,6 +438,7 @@ describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () =
 
   it('requires a successful validate push on the dispatched main revision', () => {
     expect(run('check-deployment-gate.sh', [], dispatch).status).toBe(0);
+    expect(read('output')).toBe('validate_run_id=789\n');
     expect(run('check-deployment-gate.sh', [], { ...dispatch, GITHUB_REF: 'refs/heads/topic' }).status).not.toBe(0);
     configure({ validation: 'failure' });
     expect(run('check-deployment-gate.sh', [], dispatch).status).not.toBe(0);
@@ -404,7 +463,7 @@ describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () =
     const tree = spawnSync('git', ['write-tree'], { cwd: checkout, encoding: 'utf8' });
     expect(tree.status).toBe(0);
     const options = { SOURCE_SHA: tree.stdout.trim(), PATH: `${mockBin}:${process.env.PATH}` };
-    fs.writeFileSync(path.join(awsDir, 'fixture.json'), '{"trustTemplate":{"Resources":{}}}');
+    fs.writeFileSync(path.join(awsDir, 'fixture.json'), JSON.stringify({ trustTemplate: staleTrustTemplate }));
     expect(run('synthesize-infrastructure.sh', ['plan'], options, awsDir).status).not.toBe(0);
     expect(fs.readFileSync(path.join(awsDir, 'calls'), 'utf8')).not.toContain('put-object');
     fs.writeFileSync(path.join(awsDir, 'fixture.json'), '{}');
@@ -412,6 +471,8 @@ describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () =
     expect(plan.status, plan.stderr).toBe(0);
     const apply = run('synthesize-infrastructure.sh', ['apply'], options, awsDir);
     expect(apply.status, apply.stderr).toBe(0);
+    fs.writeFileSync(path.join(awsDir, 'fixture.json'), JSON.stringify({ trustTemplate: staleTrustTemplate }));
+    expect(run('synthesize-infrastructure.sh', ['apply'], options, awsDir).stderr).toContain('Apply the IAM foundation');
     const awsCalls = fs.readFileSync(path.join(awsDir, 'calls'), 'utf8');
     expect(awsCalls.match(/"put-object"/gu)).toHaveLength(1);
     expect(awsCalls.match(/"head-object"/gu)).toHaveLength(2);
