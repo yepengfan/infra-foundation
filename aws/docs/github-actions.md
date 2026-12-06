@@ -48,3 +48,5 @@ Use GitHub's default immutable OIDC subject format with the prefix in [`config/g
 3. In GitHub Actions, select **Review deployments**, choose `production`, and approve. Apply rechecks `main` and verifies trust, the S3 package checksum and version, the manifest, and the native CloudFormation template before executing the reviewed change set. [Post-deploy checks and recovery](recovery.md)
 
 The manifest is retained for seven days. If the revision is stale or the manifest has expired, start a fresh run on validated `main`. After the first successful budget deployment, confirm the SNS subscription from the recipient inbox. [SNS confirmation](../README.md#check-the-deployment-and-confirm-the-email)
+
+If a push without AWS changes advances `main` while an earlier AWS deployment is pending, that deployment can become stale. Once `validate` succeeds on the new head, dispatch **plan and apply** manually to deploy the pending AWS changes.

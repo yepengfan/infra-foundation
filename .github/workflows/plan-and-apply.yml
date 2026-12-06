@@ -69,6 +69,12 @@ jobs:
             fi
           fi
           printf 'deploy=%s\n' "$deploy" >> "$GITHUB_OUTPUT"
+          if [[ "$deploy" == false ]]; then
+            printf '%s\n\n%s\n' \
+              '### AWS deployment skipped for this push' \
+              'If this push superseded a pending AWS deployment, dispatch **plan and apply** on the current validated **main** to deploy those changes.' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.scope.outputs.deploy == 'true'
         with:
