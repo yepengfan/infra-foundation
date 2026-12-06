@@ -12,7 +12,7 @@ function runSessionSettings(args: string[], env: Record<string, string | undefin
 }
 
 describe('bin/github-session-settings.ts', () => {
-  it('uses the existing plan role for preflight without exposing execution-role settings', () => {
+  it('uses the existing plan role for check-deployment-trust without exposing execution-role settings', () => {
     const result = runSessionSettings(['preflight'], {
       AWS_ACCOUNT_ID: '111122223333',
       AWS_REGION: 'ap-southeast-2',
@@ -24,7 +24,7 @@ describe('bin/github-session-settings.ts', () => {
   it.each([
     { BUDGET_RENEWAL_MONTH: 'private-invalid-value' },
     { BUDGET_THRESHOLDS: '{"private-invalid-value":["1","2"]}' },
-  ])('fails preflight on invalid budget inputs without logging their values', (inputs) => {
+  ])('fails check-deployment-trust on invalid budget inputs without logging their values', (inputs) => {
     const result = runSessionSettings(['preflight'], {
       AWS_ACCOUNT_ID: '111122223333',
       AWS_REGION: 'ap-southeast-2',

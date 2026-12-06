@@ -32,7 +32,8 @@ env:
   AWS_PAGER: ''
 
 jobs:
-  preflight:
+  check-deployment-source:
+    name: check-deployment-source
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -54,9 +55,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash bin/check-deployment-gate.sh
 
-  preflight-check:
-    name: preflight-check
-    needs: preflight
+  check-deployment-trust:
+    name: check-deployment-trust
+    needs: check-deployment-source
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: production-plan
@@ -122,8 +123,9 @@ jobs:
           bash bin/check-foundation.sh preflight
 
   plan:
-    needs: preflight-check
-    if: needs.preflight-check.result == 'success' && needs.preflight-check.outputs.trust_status == 'match'
+    name: plan
+    needs: check-deployment-trust
+    if: needs.check-deployment-trust.result == 'success' && needs.check-deployment-trust.outputs.trust_status == 'match'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production-plan
@@ -194,6 +196,7 @@ jobs:
           retention-days: 7
 
   apply:
+    name: apply
     needs: plan
     if: needs.plan.outputs.has_changes == 'true'
     runs-on: ubuntu-24.04

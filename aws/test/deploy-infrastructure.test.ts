@@ -241,7 +241,7 @@ function planDigest() {
   return createHash('sha256').update(read('plan.json')).digest('hex');
 }
 
-describe('deployment gate', { timeout: 20_000 }, () => {
+describe('check-deployment-source', { timeout: 20_000 }, () => {
   it('accepts both main-only environments and the protected production reviewer', () => {
     const result = run('check-deployment-gate.sh');
     expect(result.status, result.stderr).toBe(0);
@@ -263,7 +263,7 @@ describe('deployment gate', { timeout: 20_000 }, () => {
   });
 });
 
-describe('IAM foundation prerequisites', { timeout: 30_000 }, () => {
+describe('check-deployment-trust', { timeout: 30_000 }, () => {
   it('resolves context through the trust stack and compares the deployed IAM template', () => {
     const result = run('resolve-hosted-zone-context.sh');
     expect(result.status, result.stderr).toBe(0);
