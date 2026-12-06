@@ -89,11 +89,11 @@ def github_gate():
         "A newer GCP deployment run or attempt superseded this one. Start a new run from main.")
 
 
-def google_request(token, url, message, body=None, as_json=True):
+def google_request(token, url, message, body=None, as_json=True, *, method=None):
     request = Request(url, data=body, headers={
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/octet-stream",
-    })
+    }, method=method)
     try:
         with urlopen(request, timeout=45) as response:
             data = response.read()
@@ -175,6 +175,7 @@ class Deployment:
                 f"{IAM_API}/projects/{self.project}/serviceAccounts/{account}:getIamPolicy"
                 "?options.requestedPolicyVersion=3",
                 "Could not read a deployment service account policy.",
+                method="POST",
             )
             expected = [{"role": "roles/iam.workloadIdentityUser",
                          "members": [f"principal://iam.googleapis.com/{pool}/subject/{environment}"]}]
