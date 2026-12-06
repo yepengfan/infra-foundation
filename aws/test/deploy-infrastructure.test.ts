@@ -436,7 +436,7 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
 describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () => {
   const dispatch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
 
-  it('requires a successful validate push on the dispatched main revision', () => {
+  it('requires a successful Validate AWS push on the dispatched main revision', () => {
     expect(run('check-deployment-gate.sh', [], dispatch).status).toBe(0);
     expect(read('output')).toBe('validate_run_id=789\n');
     expect(run('check-deployment-gate.sh', [], { ...dispatch, GITHUB_REF: 'refs/heads/topic' }).status).not.toBe(0);
