@@ -52,6 +52,14 @@ describe('monthly actual-spend alerts', () => {
     expect(alerts.map(alert => alert.key)).toEqual(['2028-01/1900']);
   });
 
+  it('uses the renewal thresholds in October and normal thresholds in November', () => {
+    const now = new Date('2027-11-01T00:00:00Z');
+    const history = [actual('2027-10', '19.00'), actual('2027-11', '1.50')];
+    expect(spendAlerts(history, now, 10, thresholds).map(alert => alert.key)).toEqual([
+      '2027-10/1900', '2027-11/100', '2027-11/150',
+    ]);
+  });
+
   it('uses all four configured thresholds at their exact values', () => {
     const now = new Date('2028-01-01T00:00:00Z');
     const custom = { normal: [225, 375], renewal: [2440, 2995] };

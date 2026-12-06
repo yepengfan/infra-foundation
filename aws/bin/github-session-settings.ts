@@ -16,8 +16,10 @@ if (job !== 'plan' && job !== 'apply') {
 const configPath = fileURLToPath(new URL('../config/github.json', import.meta.url));
 const github = loadGitHubConfig(region.data, configPath);
 const roleArn = (name: string) => `arn:aws:iam::${account.data}:role/${name}`;
+const budget = process.env.DEPLOY_TARGET === 'budget';
 
-console.log(`role_arn=${roleArn(job === 'plan' ? github.planRoleName : github.applyRoleName)}`);
+console.log(`role_arn=${roleArn(budget ? `infra-foundation-budget-${region.data}-${job}`
+  : job === 'plan' ? github.planRoleName : github.applyRoleName)}`);
 if (job === 'plan') {
-  console.log(`execution_role=${roleArn(github.executionRoleName)}`);
+  console.log(`execution_role=${roleArn(budget ? `infra-foundation-budget-${region.data}-execution` : github.executionRoleName)}`);
 }

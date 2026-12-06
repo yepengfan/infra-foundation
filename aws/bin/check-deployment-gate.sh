@@ -6,6 +6,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/deployment-common.sh"
 [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || fail 'The checked-out commit differs from the validated revision.'
 require_current_main
 
+if [[ "$target" == budget ]]; then
+  [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]] ||
+    fail 'Run the budget alerts workflow manually from main.'
+  gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/validate.yml/runs" \
+    -f branch=main -f event=push -f head_sha="$SOURCE_SHA" -f per_page=1 2>/dev/null |
+    jq -e --arg sha "$SOURCE_SHA" '.workflow_runs[0] | .head_sha == $sha and .conclusion == "success"' > /dev/null ||
+    fail 'Wait for validate to succeed on the current main revision, then start a new budget alerts run.'
+fi
+
 environment_ready() {
   local name=$1 endpoint settings policies
   endpoint="repos/$GITHUB_REPOSITORY/environments/$name"

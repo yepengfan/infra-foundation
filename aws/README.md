@@ -55,25 +55,11 @@ Each UTC billing month has two email thresholds, inclusive of the exact amount.
 | Domain renewal | $19.00 | $21.00 |
 
 The default thresholds live in [`config/budget-alerts.json`](config/budget-alerts.json).
-To override them without editing the repository, save a copy outside the
-checkout and set `BUDGET_ALERT_CONFIG_FILE` to its absolute path before running
-the synth or deploy command below. Use the same configuration on later updates.
-Set `normalUsd` and `renewalUsd` to two positive USD strings each, ordered from
-lower to higher. Amounts accept up to nine whole digits and two decimal places.
-Invalid values stop synthesis before deployment. For example, an override file
-can contain:
-
-```json
-{
-  "normalUsd": ["2.25", "3.75"],
-  "renewalUsd": ["24.40", "29.95"]
-}
-```
-
-`DomainRenewalMonth` defaults to `12` for the expected early-December annual
-$16 domain renewal. The prior invoice month was unavailable for verification.
-Set the parameter to the actual UTC billing month (1 to 12) if it differs.
-The month selection repeats every calendar year with no annual update.
+`DomainRenewalMonth` defaults to `10` (October). With auto-renew enabled and the
+domain expiring December 2, 2027, Route 53's 35-day lead time puts the expected
+renewal on October 28, 2027. Use the UTC billing month if the invoice later shows
+a different month. The setting repeats annually.
+[Route 53 renewal timing](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/domain-renew.html)
 
 [AWS Budgets notifications](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-budgets-budget-notification.html)
 offer strict greater-than and equality comparisons separately, and
@@ -89,25 +75,45 @@ Each threshold is recorded after SNS accepts a publish to avoid repeat alerts
 on later polls. Overlapping invocations or an interruption between publishing
 and recording can result in a duplicate email.
 
-From `aws/`, synthesize offline with the account and region set as above.
+Set up the AWS account and GitHub environment once per billing account.
+[Browser-only bootstrap and secret setup](docs/budget-deployment.md)
 
-```sh
-npm run synth -- --app 'npx --no-install tsx bin/budget.ts' InfraFoundationBudgetAlerts
-```
+### Plan, review, and deploy in the browser
 
-Deploy this stack separately from the foundation workflow, once per billing
-account. From a private, AWS-authenticated terminal in `aws/`, put the
-recipient address in `BUDGET_ALERT_EMAIL` using private input, then run:
+1. After **Actions > validate** succeeds on the current push to `main`, open
+   **Actions > plan and apply > Run workflow** and select branch `main`.
+2. Accept the default renewal month `10` for the expected October renewal, or
+   enter the UTC billing month as a number from `1` through `12`.
+   To override the repository thresholds, paste one line of JSON in the
+   **thresholds** field, for example
+   `{"normalUsd":["2.25","3.75"],"renewalUsd":["24.40","29.95"]}`.
+   Each pair must contain two positive USD strings in increasing order, with
+   up to nine whole digits and two decimal places. Leave the field blank to use
+   [`config/budget-alerts.json`](config/budget-alerts.json). Repeat any
+   overrides on later runs to keep them. Supply the recipient only through
+   the environment secret.
+3. Choose **Run workflow**, open that run, and read its summary. Check the
+   month, both threshold pairs, the stack name and the change set name. In
+   **AWS CloudFormation > Stacks > InfraFoundationBudgetAlerts > Change sets**,
+   open the named change set to inspect its changes. The initial plan is a
+   `CREATE` with the budget, SNS topic and subscription, evaluator, log group,
+   state table, IAM resources and schedule. Later plans are `UPDATE` and require
+   approval only when there are changes. The plan publishes the Lambda package
+   and prepares the change set before requesting approval.
+4. In the same GitHub run, choose **Review deployments**, select `production`,
+   and choose **Approve and deploy**. Apply checks current `main`, the plan
+   digest, the exact change set ARN and native template, and the versioned Lambda
+   package before executing. Start a new run if `main` advanced or the plan
+   expired. The plan artifact is available for seven days.
 
-```sh
-npx --no-install cdk deploy --app 'npx --no-install tsx bin/budget.ts' \
-  InfraFoundationBudgetAlerts --parameters "BudgetAlertEmail=$BUDGET_ALERT_EMAIL"
-unset BUDGET_ALERT_EMAIL
-```
+### Check the deployment and confirm the email
 
-Add `--parameters DomainRenewalMonth=...` to override December. CloudFormation
-masks `BudgetAlertEmail` in stack parameter output using `NoEcho`. Keep the
-address out of source, CDK context, and build logs. Confirm the SNS
-subscription from the recipient inbox. The evaluator waits for a confirmed
-subscription before sending or recording alerts. The endpoint is visible to
-AWS principals with read access to the SNS subscription.
+1. In **CloudFormation > InfraFoundationBudgetAlerts**, check **Stack info** for
+   `CREATE_COMPLETE` or `UPDATE_COMPLETE` and termination protection enabled. If
+   apply failed, inspect **Events** for the first failing resource before retrying.
+   Keep stack diagnostics private because they may contain resource properties.
+2. Open the **Resources** tab, follow the `AWS::SNS::Topic` link, and check
+   **Subscriptions**. In the recipient inbox, open **AWS Notification -
+   Subscription Confirmation** and choose **Confirm subscription**. Refresh the
+   SNS page and verify the subscription is **Confirmed**. The evaluator checks
+   every six hours and starts sending alerts once the subscription is confirmed.

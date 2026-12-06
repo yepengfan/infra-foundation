@@ -22,6 +22,7 @@ export const budgetAlertsConfigSchema = z.strictObject({
 }));
 
 export type BudgetAlertsConfig = z.infer<typeof budgetAlertsConfigSchema>;
+export const renewalMonthSchema = z.string().regex(/^(?:[1-9]|1[0-2])$/u);
 
 export function loadBudgetAlertsConfig(configPath: string): BudgetAlertsConfig {
   return budgetAlertsConfigSchema.parse(JSON.parse(readFileSync(configPath, 'utf8')));
