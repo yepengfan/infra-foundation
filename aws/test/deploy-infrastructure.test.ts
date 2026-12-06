@@ -82,7 +82,8 @@ switch (tool) {
           process.exit(1);
         }
         const hash = createHash('sha256').update(fs.readFileSync(body));
-        if (value('--expected-bucket-owner') !== '${account}' || value('--if-none-match') !== '*' ||
+        if (value('--bucket') !== 'infra-foundation-assets-${account}-${region}' ||
+            value('--expected-bucket-owner') !== '${account}' || value('--if-none-match') !== '*' ||
             value('--key') !== 'lambda/' + hash.copy().digest('hex') + '.zip' ||
             hash.digest('base64') !== value('--checksum-sha256')) process.exit(1);
         fs.writeFileSync('asset.json', JSON.stringify({ key: value('--key'), checksum: value('--checksum-sha256') }));
@@ -90,7 +91,8 @@ switch (tool) {
       }
       case 'head-object': {
         const asset = JSON.parse(fs.readFileSync('asset.json', 'utf8'));
-        if (asset.key !== value('--key') || value('--checksum-mode') !== 'ENABLED' ||
+        if (value('--bucket') !== 'infra-foundation-assets-${account}-${region}' ||
+            asset.key !== value('--key') || value('--checksum-mode') !== 'ENABLED' ||
             value('--expected-bucket-owner') !== '${account}') process.exit(1);
         json({ ChecksumSHA256: fixture.invalidChecksum ? 'wrong' : asset.checksum, VersionId: fixture.version ?? 'test-version' });
         break;

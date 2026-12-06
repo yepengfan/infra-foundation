@@ -1,7 +1,7 @@
 import { aws_iam as iam } from 'aws-cdk-lib';
 
 export function budgetAssetBucketName(account: string, region: string): string {
-  return `infra-foundation-budget-${account}-${region}`;
+  return `infra-foundation-assets-${account}-${region}`;
 }
 
 export function budgetResources(region: string, account: string, partition: string) {
@@ -12,7 +12,7 @@ export function budgetResources(region: string, account: string, partition: stri
     logs: '/aws/lambda/infra-foundation-budget-evaluator',
     evaluator: 'infra-foundation-budget-evaluator',
     role: `infra-foundation-budget-${region}-runtime`,
-    boundary: `infra-foundation-budget-${region}-evaluator`,
+    boundary: `infra-foundation-${region}-budget-boundary`,
     rule: 'infra-foundation-budget-check-spend',
   };
   const arn = (service: string, resource: string) => `arn:${partition}:${service}:${region}:${account}:${resource}`;

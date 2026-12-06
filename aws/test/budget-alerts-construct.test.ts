@@ -78,11 +78,11 @@ describe('account-wide budget alerts construct', () => {
     });
     github.hasParameter('DomainRenewalMonth', { Default: '10' });
     github.hasResourceProperties('AWS::Lambda::Function', {
-      Code: { S3Bucket: 'infra-foundation-budget-111122223333-ap-southeast-2', S3Key: 'lambda/hash.zip', S3ObjectVersion: 'reviewed-version' },
+      Code: { S3Bucket: 'infra-foundation-assets-111122223333-ap-southeast-2', S3Key: 'lambda/hash.zip', S3ObjectVersion: 'reviewed-version' },
       Environment: { Variables: { NORMAL_THRESHOLDS_CENTS: '225,375', RENEWAL_THRESHOLDS_CENTS: '2440,2995' } },
     });
     github.hasResourceProperties('AWS::IAM::Role', {
-      PermissionsBoundary: { 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':iam::111122223333:policy/infra-foundation-budget-ap-southeast-2-evaluator']] },
+      PermissionsBoundary: { 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':iam::111122223333:policy/infra-foundation-ap-southeast-2-budget-boundary']] },
     });
     expect(github.toJSON()).not.toHaveProperty('Rules.CheckBootstrapVersion');
     expect(github.toJSON()).not.toHaveProperty('Parameters.BootstrapVersion');

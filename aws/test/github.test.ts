@@ -258,7 +258,7 @@ describe('GitHub trust stack', () => {
   it('limits IAM writes to the named evaluator role and requires its managed boundary', () => {
     const { statements } = role(github.executionRoleName);
     const runtimeRole = arn(`iam::${portableAccount}:role/infra-foundation-budget-${REGION}-runtime`);
-    const boundary = arn(`iam::${portableAccount}:policy/infra-foundation-budget-${REGION}-evaluator`);
+    const boundary = arn(`iam::${portableAccount}:policy/infra-foundation-${REGION}-budget-boundary`);
     const iamStatements = statements.filter(({ Action }) => [Action].flat().some((action) => action.startsWith('iam:')));
     expect(iamStatements.length).toBeGreaterThan(0);
     expect(iamStatements.every(({ Resource }) => JSON.stringify(Resource) === JSON.stringify(runtimeRole))).toBe(true);

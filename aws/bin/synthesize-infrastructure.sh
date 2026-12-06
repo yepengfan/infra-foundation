@@ -12,7 +12,7 @@ script_dir=$(dirname "${BASH_SOURCE[0]}")
 bash "$script_dir/resolve-hosted-zone-context.sh"
 bash "$script_dir/check-foundation.sh"
 
-bucket="infra-foundation-budget-$AWS_ACCOUNT_ID-$AWS_REGION"
+bucket="infra-foundation-assets-$AWS_ACCOUNT_ID-$AWS_REGION"
 # Archive the tracked runtime files at zip root with a constant timestamp. The asset key is stable across runs with the same code.
 TZ=UTC git -C "$(git rev-parse --show-toplevel)" archive --format=zip --mtime=2000-01-01T00:00:00Z \
   "$SOURCE_SHA:aws/lambda/budget-alerts" > "$scratch/code.zip"

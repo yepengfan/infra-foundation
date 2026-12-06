@@ -14,6 +14,8 @@ The workflow acknowledges named IAM because the evaluator role is part of InfraF
 
 ## One-time trust stack update in the browser
 
+This update assumes the earlier opt-in `InfraFoundationBudgetDeployment` and `InfraFoundationBudgetAlerts` stacks were never deployed in this account. Confirm both are absent in the CloudFormation console. If either exists, pause for a migration plan before applying this update. The named monthly budget can belong to only one stack.
+
 1. In GitHub, open the successful **validate** run for the reviewed commit on **main**. Download the **InfraFoundationGitHubTrust-template** artifact and unzip it. It contains the CDK-synthesized JSON for ap-southeast-2 and uses the AWS account of the selected stack. The same artifact is available on the PR's validate run for review.
 2. Sign in to the AWS Console as a human administrator and select **Asia Pacific (Sydney)**. Open **CloudFormation > Stacks > InfraFoundationGitHubTrust > Outputs** and copy the current **HostedZoneId** privately.
 3. Create an **update change set** on that existing stack. Select **Replace current template**, upload `InfraFoundationGitHubTrust.template.json`, and use the copied **HostedZoneId** as **ExistingHostedZoneId**. Acknowledge the named IAM resources. Use the existing administrative deployment authority for this update.
