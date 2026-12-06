@@ -22,6 +22,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@actions/expressions": "0.3.62",
     "@eslint/js": "10.0.1",
     "@types/node": "26.6.6",
     "audit-ci": "7.1.0",
@@ -30,7 +31,8 @@
     "tsx": "4.23.15",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
   },
   "overrides": {
     "minimatch": "11.0.10"

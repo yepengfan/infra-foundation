@@ -97,7 +97,11 @@ jobs:
   check-deployment-trust:
     name: check-deployment-trust
     needs: check-deployment-source
-    if: needs.check-deployment-source.outputs.deploy == 'true'
+    # Automatic runs skip validate-dispatch. Check each required job explicitly
+    # throughout this chain so implicit success() cannot inherit that skip.
+    if: >-
+      !cancelled() && needs.check-deployment-source.result == 'success' &&
+      needs.check-deployment-source.outputs.deploy == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: production-plan
@@ -164,7 +168,9 @@ jobs:
   plan:
     name: plan
     needs: check-deployment-trust
-    if: needs.check-deployment-trust.result == 'success' && needs.check-deployment-trust.outputs.trust_status == 'match'
+    if: >-
+      !cancelled() && needs.check-deployment-trust.result == 'success' &&
+      needs.check-deployment-trust.outputs.trust_status == 'match'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production-plan
@@ -237,7 +243,9 @@ jobs:
   apply:
     name: apply
     needs: plan
-    if: needs.plan.outputs.has_changes == 'true'
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.has_changes == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: production
