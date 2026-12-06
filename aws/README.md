@@ -55,25 +55,11 @@ Each UTC billing month has two email thresholds, inclusive of the exact amount.
 | Domain renewal | $19.00 | $21.00 |
 
 The default thresholds live in [`config/budget-alerts.json`](config/budget-alerts.json).
-To override them without editing the repository, save a copy outside the
-checkout and set `BUDGET_ALERT_CONFIG_FILE` to its absolute path before running
-the synth or deploy command below. Use the same configuration on later updates.
-Set `normalUsd` and `renewalUsd` to two positive USD strings each, ordered from
-lower to higher. Amounts accept up to nine whole digits and two decimal places.
-Invalid values stop synthesis before deployment. For example, an override file
-can contain:
-
-```json
-{
-  "normalUsd": ["2.25", "3.75"],
-  "renewalUsd": ["24.40", "29.95"]
-}
-```
-
-`DomainRenewalMonth` defaults to `12` for the expected early-December annual
-$16 domain renewal. The prior invoice month was unavailable for verification.
-Set the parameter to the actual UTC billing month (1 to 12) if it differs.
-The month selection repeats every calendar year with no annual update.
+`DomainRenewalMonth` defaults to `10` (October). With auto-renew enabled and the
+domain expiring December 2, 2027, Route 53's 35-day lead time puts the expected
+renewal on October 28, 2027. Use the UTC billing month if the invoice later shows
+a different month. The setting repeats annually.
+[Route 53 renewal timing](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/domain-renew.html)
 
 [AWS Budgets notifications](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-budgets-budget-notification.html)
 offer strict greater-than and equality comparisons separately, and
@@ -89,25 +75,7 @@ Each threshold is recorded after SNS accepts a publish to avoid repeat alerts
 on later polls. Overlapping invocations or an interruption between publishing
 and recording can result in a duplicate email.
 
-From `aws/`, synthesize offline with the account and region set as above.
-
-```sh
-npm run synth -- --app 'npx --no-install tsx bin/budget.ts' InfraFoundationBudgetAlerts
-```
-
-Deploy this stack separately from the foundation workflow, once per billing
-account. From a private, AWS-authenticated terminal in `aws/`, put the
-recipient address in `BUDGET_ALERT_EMAIL` using private input, then run:
-
-```sh
-npx --no-install cdk deploy --app 'npx --no-install tsx bin/budget.ts' \
-  InfraFoundationBudgetAlerts --parameters "BudgetAlertEmail=$BUDGET_ALERT_EMAIL"
-unset BUDGET_ALERT_EMAIL
-```
-
-Add `--parameters DomainRenewalMonth=...` to override December. CloudFormation
-masks `BudgetAlertEmail` in stack parameter output using `NoEcho`. Keep the
-address out of source, CDK context, and build logs. Confirm the SNS
-subscription from the recipient inbox. The evaluator waits for a confirmed
-subscription before sending or recording alerts. The endpoint is visible to
-AWS principals with read access to the SNS subscription.
+Deploy once per billing account from **Actions > plan and apply > Run workflow**.
+The workflow uses repository defaults unless you supply overrides, shows the
+resulting month and thresholds in its plan, and waits for the production reviewer.
+[Browser setup, deployment, and SNS confirmation](docs/budget-deployment.md)

@@ -5,16 +5,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/deployment-common.sh"
 
 manifest=${1:?Provide the reviewed plan manifest path}
 [[ "$(sha256 "$manifest")" == "$PLAN_DIGEST" ]] || fail 'Reviewed plan digest mismatch.'
-jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY_ID" --arg run "$GITHUB_RUN_ID" '
-  .schemaVersion == 1 and .sourceSha == $sha and .repositoryId == $repo and .runId == $run and
+jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY_ID" --arg run "$GITHUB_RUN_ID" \
+  --arg stack "$stack" --arg prefix "$prefix" '
+  .schemaVersion == 1 and .sourceSha == $sha and .repositoryId == $repo and .runId == $run and .stack == $stack and
   (.operation == "create" or .operation == "update") and
-  (.changeSet | test("^infra-foundation-(create|update)-[0-9]+-[0-9]+/[a-zA-Z0-9-]+$")) and
+  (.changeSet | test("^" + $prefix + "-(create|update)-" + $run + "-[0-9]+/[a-zA-Z0-9-]+$")) and
   (.templateDigest | test("^[a-f0-9]{64}$"))
 ' "$manifest" > /dev/null || fail 'Reviewed plan does not match this deployment run.'
 
 operation=$(jq -r '.operation' "$manifest")
 change_set=$(jq -r '.changeSet' "$manifest")
-[[ "$change_set" == "infra-foundation-$operation-$GITHUB_RUN_ID-"* ]] ||
+[[ "$change_set" == "$prefix-$operation-$GITHUB_RUN_ID-"* ]] ||
   fail 'Reviewed change set does not match this operation or run.'
 local_digest=$(template_digest)
 [[ "$local_digest" == "$(jq -r '.templateDigest' "$manifest")" ]] ||

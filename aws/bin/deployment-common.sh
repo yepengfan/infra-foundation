@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Shared CloudFormation plan identity and validation.
-stack=InfraFoundation
-template=cdk.out/InfraFoundation.template.json
-
 fail() {
   printf '%s\n' "$1" >&2
   exit 1
 }
+
+target=${DEPLOY_TARGET:-foundation}
+case "$target" in
+  foundation) stack=InfraFoundation; prefix=infra-foundation ;;
+  budget) stack=InfraFoundationBudgetAlerts; prefix=infra-foundation-budget ;;
+  *) fail 'Unknown deployment target.' ;;
+esac
+template="cdk.out/$stack.template.json"
 
 require_current_main() {
   [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha' 2>/dev/null)" == "$SOURCE_SHA" ]] ||
@@ -33,12 +38,15 @@ change_set_ready() {
   local plan=$1 arn=$2 operation=$3
   jq -e --arg arn "$arn" --arg description "$(change_set_description "$operation")" \
     --arg stack "arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:stack/$stack/" \
-    --arg operation "$operation" --slurpfile template "$template" '
+    --arg operation "$operation" --arg target "$target" --slurpfile template "$template" '
     .ChangeSetId == $arn and .Status == "CREATE_COMPLETE" and .ExecutionStatus == "AVAILABLE" and
     .Description == $description and (.StackId | startswith($stack)) and
+    ($target != "budget" or
+      ([.Parameters[]? | select(.ParameterKey == "DomainRenewalMonth") | .ParameterValue] ==
+        [$template[0].Parameters.DomainRenewalMonth.Default])) and
     ((.Changes // []) | all(.ResourceChange as $r |
       $template[0].Resources[$r.LogicalResourceId].Type == $r.ResourceType and
-      ($r.ResourceType == "AWS::CertificateManager::Certificate" or
+      ($target == "budget" or $r.ResourceType == "AWS::CertificateManager::Certificate" or
        $r.ResourceType == "AWS::Route53::RecordSet" or $r.ResourceType == "AWS::SSM::Parameter") and
       ($r.Action == "Add" or ($operation == "update" and $r.Action == "Modify")) and
       ($r.Replacement == null or $r.Replacement == "False")))

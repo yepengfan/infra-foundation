@@ -1,5 +1,7 @@
 # GitHub Actions deployment permissions
 
+For the separate budget alerts deployment, see [Budget alerts deployment](budget-deployment.md).
+
 `InfraFoundationGitHubTrust` grants GitHub Actions access to the existing AWS OIDC provider. The **plan** role creates unexecuted change sets for `InfraFoundation` using the dedicated CloudFormation execution role. The **apply** role inspects and executes those change sets and sets termination protection.
 
 Both roles require the immutable subject for `yepengfan/infra-foundation` and their exact GitHub environment. They obtain the hosted zone ID from the trust stack's `HostedZoneId` output. Plan can also read the trust stack template so CI can verify the deployed permissions match the source.

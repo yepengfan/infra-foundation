@@ -1,9 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import {
-  ArnFormat, CfnParameter, Duration, Stack, type StackProps,
+  ArnFormat, CfnParameter, DefaultStackSynthesizer, Duration, Stack, type StackProps,
   aws_budgets as budgets, aws_dynamodb as dynamodb, aws_events as events,
   aws_events_targets as targets, aws_iam as iam, aws_lambda as lambda,
-  aws_logs as logs, aws_sns as sns,
+  aws_logs as logs, aws_s3 as s3, aws_sns as sns,
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import type { BudgetAlertsConfig } from './budget-alerts-config.js';
@@ -12,11 +12,17 @@ const budgetName = 'InfraFoundationMonthlyActualSpend';
 
 interface BudgetAlertsStackProps extends StackProps {
   config: BudgetAlertsConfig;
+  renewalMonth?: string;
+  deploymentAsset?: { bucket: string; key: string; version: string; permissionsBoundaryArn: string };
 }
 
 export class BudgetAlertsStack extends Stack {
   constructor(scope: Construct, id: string, props: BudgetAlertsStackProps) {
-    super(scope, id, props);
+    const { deploymentAsset } = props;
+    super(scope, id, deploymentAsset ? {
+      ...props,
+      synthesizer: new DefaultStackSynthesizer({ generateBootstrapVersionRule: false }),
+    } : props);
     const { normalCents, renewalCents } = props.config;
 
     const email = new CfnParameter(this, 'BudgetAlertEmail', {
@@ -27,7 +33,7 @@ export class BudgetAlertsStack extends Stack {
     });
     const renewalMonth = new CfnParameter(this, 'DomainRenewalMonth', {
       type: 'String',
-      default: '12',
+      default: props.renewalMonth ?? '10',
       allowedValues: Array.from({ length: 12 }, (_, index) => String(index + 1)),
       description: 'UTC billing month of the annual domain charge (1 = January, 12 = December).',
     });
@@ -65,9 +71,12 @@ export class BudgetAlertsStack extends Stack {
       timeToLiveAttribute: 'expiresAt',
     });
 
+    const code = deploymentAsset ? lambda.Code.fromBucket(
+      s3.Bucket.fromBucketName(this, 'DeploymentAssets', deploymentAsset.bucket), deploymentAsset.key, deploymentAsset.version,
+    ) : lambda.Code.fromAsset(fileURLToPath(new URL('../lambda/budget-alerts', import.meta.url)));
     const evaluator = new lambda.Function(this, 'EvaluateSpend', {
       runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(fileURLToPath(new URL('../lambda/budget-alerts', import.meta.url))),
+      code,
       handler: 'index.handler',
       timeout: Duration.minutes(1),
       logGroup: new logs.LogGroup(this, 'EvaluatorLogs', { retention: logs.RetentionDays.ONE_MONTH }),
@@ -81,6 +90,11 @@ export class BudgetAlertsStack extends Stack {
         ALERT_TABLE_NAME: sentAlerts.tableName,
       },
     });
+    if (deploymentAsset && evaluator.role) {
+      iam.PermissionsBoundary.of(evaluator.role).apply(
+        iam.ManagedPolicy.fromManagedPolicyArn(this, 'EvaluatorBoundary', deploymentAsset.permissionsBoundaryArn),
+      );
+    }
     evaluator.node.addDependency(budget);
     evaluator.addToRolePolicy(new iam.PolicyStatement({
       actions: ['budgets:ViewBudget'],
