@@ -1,0 +1,94 @@
+{
+  "workflow": ".github/workflows/deploy-gcp.yml",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "state_prefix": "platform",
+  "plan_prefix": "plans",
+  "identities": {
+    "plan": "gcp-production-plan",
+    "apply": "gcp-production"
+  },
+  "roles": {
+    "trustReader": [
+      "iam.serviceAccounts.getIamPolicy",
+      "iam.workloadIdentityPoolProviders.list",
+      "iam.workloadIdentityPools.get"
+    ],
+    "bucketReader": [
+      "storage.buckets.get",
+      "storage.buckets.getIamPolicy"
+    ],
+    "stateReader": [
+      "storage.objects.get",
+      "storage.objects.list"
+    ],
+    "stateWriter": [
+      "storage.objects.create",
+      "storage.objects.delete"
+    ],
+    "planWriter": [
+      "storage.objects.create"
+    ],
+    "planReader": [
+      "storage.objects.get"
+    ]
+  },
+  "bucket_grants": {
+    "state": [
+      {
+        "role": "bucketReader",
+        "stages": [
+          "plan",
+          "apply"
+        ],
+        "object": ""
+      },
+      {
+        "role": "stateReader",
+        "stages": [
+          "plan",
+          "apply"
+        ],
+        "object": ""
+      },
+      {
+        "role": "stateWriter",
+        "stages": [
+          "plan",
+          "apply"
+        ],
+        "object": "platform/default.tflock"
+      },
+      {
+        "role": "stateWriter",
+        "stages": [
+          "apply"
+        ],
+        "object": "platform/default.tfstate"
+      }
+    ],
+    "plans": [
+      {
+        "role": "bucketReader",
+        "stages": [
+          "plan",
+          "apply"
+        ],
+        "object": ""
+      },
+      {
+        "role": "planWriter",
+        "stages": [
+          "plan"
+        ],
+        "object": "plans/"
+      },
+      {
+        "role": "planReader",
+        "stages": [
+          "apply"
+        ],
+        "object": "plans/"
+      }
+    ]
+  }
+}
