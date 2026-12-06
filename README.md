@@ -5,8 +5,9 @@ Shared infrastructure for yepengfan.com, organized by platform.
 | Platform | Scope |
 | --- | --- |
 | [AWS](aws/README.md) | Route 53 mail records, ACM certificate, SSM parameters, monthly spend alerts, and GitHub Actions deployment roles |
+| [GCP](gcp/README.md) | Monthly Cloud Billing account-wide spend alert |
 
-## Deployment workflow
+## AWS deployment workflow
 
 1. `check-deployment-source` verifies the revision and deployment environment protections.
 2. `check-deployment-trust` uses read-only credentials to compare the deployed trust configuration with the reviewed configuration. Confirmed drift skips deployment. A check that cannot establish trust fails the run.
