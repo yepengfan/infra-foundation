@@ -10,7 +10,7 @@ Parameter Store permissions target only `/foundation/hosted-zone-id`, `/foundati
 
 ## One-time AWS setup
 
-Run these commands from a reviewed checkout with Node 22 and the AWS CLI. Use the `obsidian-admin` SSO profile to create and review the trust stack change set.
+From the root of a reviewed checkout, change into `aws/` and run the commands in this section there. Use the Node.js version pinned in [`.nvmrc`](../.nvmrc), the AWS CLI, and the `obsidian-admin` SSO profile to create and review the trust stack change set.
 
 ```sh
 aws sso login --profile obsidian-admin
@@ -97,7 +97,7 @@ Set `yepengfan` as the sole reviewer and disable administrator bypass on `produc
 
 In **Settings > Secrets and variables > Actions > Secrets**, set the repository secrets `AWS_ACCOUNT_ID` to the account ID retrieved via SSO and `AWS_REGION` to `ap-southeast-2`.
 
-Use GitHub's default immutable OIDC subject format with the prefix in `config/github.json`. The two expected suffixes are `:environment:production-plan` and `:environment:production`. See the [GitHub OIDC subject reference](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+Use GitHub's default immutable OIDC subject format with the prefix in [`config/github.json`](../config/github.json). The two expected suffixes are `:environment:production-plan` and `:environment:production`. See the [GitHub OIDC subject reference](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
 
 ## Review and approve a deployment
 
