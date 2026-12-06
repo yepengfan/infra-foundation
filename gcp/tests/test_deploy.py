@@ -73,10 +73,10 @@ class DeployTest(unittest.TestCase):
                 with self.assertRaisesRegex(deploy.DeploymentError, "superseded"):
                     self.github_gate(invalid)
 
-    def test_source_gate_requires_gcp_validation_and_protection(self):
+    def test_source_gate_requires_current_main_and_protection_after_same_run_validation(self):
         record = {"id": 42, "run_attempt": 1, "head_sha": ENV["SOURCE_SHA"]}
-        with self.assertRaisesRegex(deploy.DeploymentError, "Validate GCP"):
-            self.github_gate(record, validation="failure")
+        with self.assertRaisesRegex(deploy.DeploymentError, "current main revision"):
+            self.github_gate(record, main_sha="b" * 40)
         with self.assertRaisesRegex(deploy.DeploymentError, "environment protections"):
             self.github_gate(record, bypass=True)
         with self.assertRaisesRegex(deploy.DeploymentError, "environment protections"):
@@ -85,7 +85,7 @@ class DeployTest(unittest.TestCase):
             with self.assertRaisesRegex(deploy.DeploymentError, "from main"):
                 self.github_gate(record)
 
-    def github_gate(self, latest, *, validation="success", bypass=False, rule_type="branch"):
+    def github_gate(self, latest, *, main_sha=ENV["SOURCE_SHA"], bypass=False, rule_type="branch"):
         sha = ENV["SOURCE_SHA"]
         environment = {
             "deployment_branch_policy": {"custom_branch_policies": True},
@@ -95,10 +95,7 @@ class DeployTest(unittest.TestCase):
         }
         policy = {"total_count": 1, "branch_policies": [{"name": "main", "type": rule_type}]}
         routes = {
-            "/git/ref/heads/main": {"object": {"sha": sha}},
-            "/actions/workflows/validate-gcp.yml/runs": {
-                "workflow_runs": [{"head_sha": sha, "conclusion": validation}],
-            },
+            "/git/ref/heads/main": {"object": {"sha": main_sha}},
             "/actions/workflows/deploy-gcp.yml/runs": {"workflow_runs": [latest]},
             "/environments/gcp-production-plan": environment,
             "/environments/gcp-production-plan/deployment-branch-policies": policy,
@@ -111,9 +108,6 @@ class DeployTest(unittest.TestCase):
                 return subprocess.CompletedProcess([], 0, sha.encode(), b"")
             endpoint = urlsplit(args[-1])
             self.assertEqual(args[:2], ["gh", "api"])
-            if endpoint.path.endswith("/validate-gcp.yml/runs"):
-                self.assertEqual(parse_qs(endpoint.query),
-                                 {"branch": ["main"], "event": ["push"], "head_sha": [sha], "per_page": ["1"]})
             return result(data=routes[endpoint.path.removeprefix("repos/fixture/platform")])
 
         with patch.object(deploy, "command", side_effect=run):

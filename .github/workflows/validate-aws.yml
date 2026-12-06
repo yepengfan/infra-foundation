@@ -1,15 +1,28 @@
 name: Validate AWS
 
-# Keep verify available on every pull request, including changes outside aws/.
 on:
   pull_request:
+    paths:
+      - 'aws/**'
+      - '.github/workflows/validate-aws.yml'
+      - '.github/workflows/deploy-aws.yml'
   push:
     branches: [main]
+    paths:
+      - 'aws/**'
+      - '.github/workflows/validate-aws.yml'
+      - '.github/workflows/deploy-aws.yml'
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  lint-deployment-workflows:
+    # Deploy AWS relies on the successful push or dispatch validation run.
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -63,7 +76,5 @@ jobs:
           path: aws/cdk.out/InfraFoundationGitHubTrust.template.json
           if-no-files-found: error
           retention-days: 30
-      - name: Lint GitHub Actions workflows
-        working-directory: .
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          overwrite: true
       - run: npm run audit:ci

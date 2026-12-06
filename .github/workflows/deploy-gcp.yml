@@ -21,9 +21,14 @@ env:
   TF_WORKSPACE: default
 
 jobs:
+  validate-dispatch:
+    # The local reusable workflow and its checkout use the dispatch SHA.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/validate-gcp.yml
+
   check-deployment-source:
     name: check-deployment-source
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: validate-dispatch
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

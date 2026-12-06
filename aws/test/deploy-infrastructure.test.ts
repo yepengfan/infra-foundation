@@ -65,8 +65,6 @@ switch (tool) {
     const endpoint = args[1];
     if (endpoint.endsWith('/git/ref/heads/main')) {
       console.log(fixture.main ?? process.env.SOURCE_SHA);
-    } else if (args.includes('repos/yepengfan/infra-foundation/actions/workflows/validate-aws.yml/runs')) {
-      json({ workflow_runs: [{ id: 789, head_sha: process.env.SOURCE_SHA, conclusion: fixture.validation ?? 'success' }] });
     } else if (fixture.missingEnvironment && endpoint.endsWith('/' + fixture.missingEnvironment)) {
       process.exitCode = 1;
     } else if (endpoint.includes('/deployment-branch-policies?')) {
@@ -436,12 +434,11 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
 describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () => {
   const dispatch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
 
-  it('requires a successful Validate AWS push on the dispatched main revision', () => {
+  it('checks the dispatched AWS revision against current main after same-run validation', () => {
     expect(run('check-deployment-gate.sh', [], dispatch).status).toBe(0);
-    expect(read('output')).toBe('validate_run_id=789\n');
     expect(run('check-deployment-gate.sh', [], { ...dispatch, GITHUB_REF: 'refs/heads/topic' }).status).not.toBe(0);
-    configure({ validation: 'failure' });
-    expect(run('check-deployment-gate.sh', [], dispatch).status).not.toBe(0);
+    configure({ main: 'b'.repeat(40) });
+    expect(run('check-deployment-gate.sh', [], dispatch).stderr).toContain('current main revision');
   });
 
   it('publishes a deterministic ZIP from the workflow working directory and verifies it again at apply', () => {

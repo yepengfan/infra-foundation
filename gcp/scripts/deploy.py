@@ -59,11 +59,6 @@ def github_gate():
     require(head.stdout.decode().strip() == sha == main_ref["object"]["sha"],
             "The validated GCP deployment commit must match the current main revision.")
 
-    validation = github_api("actions/workflows/validate-gcp.yml/runs", "Could not read GCP validation.",
-                            branch="main", event="push", head_sha=sha, per_page=1)["workflow_runs"]
-    require(validation and validation[0]["head_sha"] == sha and validation[0]["conclusion"] == "success",
-            "Wait for Validate GCP to pass on the current main revision, then dispatch again.")
-
     for stage, environment in SPEC["identities"].items():
         failure = "Configure the GCP deployment environment protections in gcp/docs/deployment.md."
         endpoint = f"environments/{environment}"
