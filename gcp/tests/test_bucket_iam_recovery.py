@@ -47,7 +47,7 @@ class BucketIamFixture(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         policy = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.policy_writes += 1
+        self.server.policy_writes.append(path)
         self.server.policies[path] = {**policy, "etag": "Y3VycmVudA=="}
         self.respond(self.server.policies[path])
 
@@ -61,7 +61,7 @@ class BucketIamRecoveryTest(unittest.TestCase):
             path: {"bindings": [INITIAL_BINDING], "etag": "aW5pdGlhbA==", "version": 1}
             for path in BUCKET_PATHS
         }
-        server.policy_writes = 0
+        server.policy_writes = []
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -96,7 +96,7 @@ class BucketIamRecoveryTest(unittest.TestCase):
 
         error = terraform("apply", "-input=false", "-auto-approve", state_flag, expected=1).stderr
         self.assertEqual(error.count("storage.buckets.getIamPolicy denied"), 2)
-        self.assertEqual(server.policy_writes, 2)
+        self.assertCountEqual(server.policy_writes, BUCKET_PATHS)
         self.assertTrue(all(policy["bindings"] == [DEPLOYMENT_BINDING] for policy in server.policies.values()))
 
         instances = json.loads(state_path.read_text())["resources"][0]["instances"]
@@ -111,7 +111,7 @@ class BucketIamRecoveryTest(unittest.TestCase):
         for kind in KINDS:
             terraform("untaint", state_flag, f'google_storage_bucket_iam_policy.deployment["{kind}"]')
         terraform("plan", "-input=false", "-detailed-exitcode", state_flag)
-        self.assertEqual(server.policy_writes, 2)
+        self.assertCountEqual(server.policy_writes, BUCKET_PATHS)
 
 
 if __name__ == "__main__":
