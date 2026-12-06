@@ -1,8 +1,14 @@
-# Google Cloud billing budget
+# GCP Foundation
+
+The GCP and [AWS](../aws/README.md) foundations manage shared infrastructure for their respective platforms. The GCP foundation currently provides account-wide Cloud Billing alerts.
+
+The [deployment guide](docs/deployment.md) covers the workflow and the administrator-managed [Terraform bootstrap](bootstrap/) that supports it.
+
+## Cloud Billing alerts
 
 **Account-wide monthly spend** covers all projects and services billed to the selected Cloud Billing account, including Google Maps Platform. It emails the account's existing Billing Account Administrators and Billing Account Users when actual spend after credits crosses 100% of AUD 1.00 in a calendar month. The separate Maps budget is managed independently.
 
-## Check month-to-date spend
+### Check month-to-date spend
 
 1. In the Google Cloud console, open **Billing** and select the billing account with billing-account-level access.
 2. Open **Reports** and choose **Services - this month**. Use the **Current month** charge period and include all projects, services, SKUs, and savings. Include charges without a project if the **Projects** filter is open.
