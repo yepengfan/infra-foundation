@@ -60,6 +60,16 @@
       },
       {
         "role": "stateWriter",
+        "stages": ["plan", "apply"],
+        "object": "platform/deployment.lock"
+      },
+      {
+        "role": "stateWriter",
+        "stages": ["apply"],
+        "object": "platform/execution-fence"
+      },
+      {
+        "role": "stateWriter",
         "stages": [
           "apply"
         ],

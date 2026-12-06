@@ -50,5 +50,7 @@ if [[ "$trust_status" == stale ]]; then
     printf '2. Have an AWS administrator follow the [trust stack update instructions](%s/blob/%s/aws/docs/github-actions.md#update-the-trust-stack-in-the-aws-console).\n' "$repo_url" "$SOURCE_SHA"
     printf '3. After the stack update completes, [rerun all jobs](%s/actions/runs/%s) while this revision is current, or [start a new Deploy AWS run on main](%s/actions/workflows/deploy-aws.yml).\n' "$repo_url" "$GITHUB_RUN_ID" "$repo_url"
   } >> "$GITHUB_STEP_SUMMARY"
+else
+  printf 'The deployed AWS trust template matches the reviewed revision.\n' >> "$GITHUB_STEP_SUMMARY"
 fi
 printf 'trust_status=%s\n' "$trust_status" >> "$GITHUB_OUTPUT"

@@ -4,14 +4,10 @@ on:
   pull_request:
     paths:
       - 'aws/**'
+      - '!aws/**/*.md'
       - '.github/workflows/validate-aws.yml'
       - '.github/workflows/deploy-aws.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'aws/**'
-      - '.github/workflows/validate-aws.yml'
-      - '.github/workflows/deploy-aws.yml'
+      - '.github/scripts/deployment-source.sh'
   workflow_call:
 
 permissions:
@@ -19,7 +15,7 @@ permissions:
 
 jobs:
   lint-deployment-workflows:
-    # Deploy AWS relies on the successful push or dispatch validation run.
+    # Deployments require workflow lint in the same run as platform validation.
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/ci.yml
 
@@ -33,31 +29,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
-      - name: Check the full push for AWS changes
-        if: github.event_name == 'push'
-        working-directory: .
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          # workflow_run does not carry the originating push's before SHA.
-          if git diff --quiet --no-ext-diff --no-renames "$BEFORE" HEAD -- \
-            aws/ .github/workflows/validate-aws.yml .github/workflows/deploy-aws.yml; then
-            deploy=false
-          elif [[ $? == 1 ]]; then
-            deploy=true
-          else
-            exit 1
-          fi
-          printf '%s\n' "$deploy" > "$RUNNER_TEMP/aws-deployment.txt"
-      - name: Attach the AWS deployment decision
-        if: github.event_name == 'push'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: aws-deployment-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aws-deployment.txt
-          if-no-files-found: error
-          retention-days: 30
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: aws/.nvmrc

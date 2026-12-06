@@ -59,12 +59,16 @@ switch (tool) {
     fs.copyFileSync('trust-template.json', path.join(value('--output'), '${trustStack}.template.json'));
     break;
   case 'git':
-    console.log(fixture.head ?? process.env.SOURCE_SHA);
+    if (args[0] === 'diff') process.exitCode = fixture.samePlatformInputs ? 0 : 1;
+    else if (args[0] === 'rev-parse') console.log(fixture.head ?? process.env.SOURCE_SHA);
     break;
   case 'gh': {
     const endpoint = args[1];
     if (endpoint.endsWith('/git/ref/heads/main')) {
       console.log(fixture.main ?? process.env.SOURCE_SHA);
+    } else if (endpoint.includes('/actions/workflows/deploy-aws.yml/runs?')) {
+      console.log([fixture.latestRun ?? process.env.GITHUB_RUN_ID,
+        process.env.GITHUB_RUN_ATTEMPT, process.env.SOURCE_SHA].join(String.fromCharCode(9)));
     } else if (fixture.missingEnvironment && endpoint.endsWith('/' + fixture.missingEnvironment)) {
       process.exitCode = 1;
     } else if (endpoint.includes('/deployment-branch-policies?')) {
@@ -84,6 +88,20 @@ switch (tool) {
     break;
   }
   case 'aws':
+    if (args[0] === 's3api' && value('--key') === 'locks/infra-foundation') {
+      const etag = '"' + 'a'.repeat(32) + '"';
+      if (args[1] === 'put-object' && value('--if-none-match') === '*') {
+        if (fs.existsSync('deployment-lock')) {
+          console.error('(PreconditionFailed)');
+          process.exit(1);
+        }
+        fs.writeFileSync('deployment-lock', etag, { flag: 'wx' });
+        console.log(etag);
+      } else if (args[1] === 'delete-object' && value('--if-match') === fs.readFileSync('deployment-lock', 'utf8')) {
+        fs.unlinkSync('deployment-lock');
+      } else process.exitCode = 1;
+      break;
+    }
     switch (args[1]) {
       case 'put-object': {
         const body = value('--body');
@@ -120,6 +138,7 @@ switch (tool) {
         }
         break;
       case 'create-change-set':
+        if (fixture.createChangeSetFailed) process.exit(1);
         const parameters = value('--parameters').slice(7);
         if ((fs.statSync(parameters).mode & 0o777) !== 0o600) process.exit(1);
         fs.copyFileSync(parameters, 'submitted-parameters.json');
@@ -130,7 +149,7 @@ switch (tool) {
         json({
           Status: 'CREATE_COMPLETE',
           ExecutionStatus: 'AVAILABLE',
-          Description: 'repo=123 sha=${source} run=456 operation=' + operation,
+          Description: 'repo=123 sha=${source} run=' + process.env.GITHUB_RUN_ID + ' operation=' + operation,
           StackId: 'arn:aws:cloudformation:${region}:${account}:stack/' + stack + '/test-id',
           ChangeSetId: value('--change-set-name'),
           Changes: [{ ResourceChange: { ...(fixture.budgetChange ? ${JSON.stringify(budgetChange)} : ${JSON.stringify(change)}),
@@ -157,9 +176,14 @@ switch (tool) {
         process.exitCode = (args[2] === 'change-set-create-complete' && fixture.waitFailed) ? 1 : 0;
         break;
       case 'update-termination-protection':
+        if (fixture.terminationProtectionFailed) process.exit(1);
         console.log(JSON.stringify({ StackId: 'arn:aws:cloudformation:${region}:${account}:stack/${stack}/test-id' }));
         break;
       case 'execute-change-set':
+        if (fixture.executeError) {
+          console.error(fixture.executeError);
+          process.exit(1);
+        }
         break;
       default:
         process.exitCode = 99;
@@ -182,6 +206,7 @@ beforeEach(() => {
   for (const command of ['aws', 'gh', 'git', 'npx']) {
     fs.writeFileSync(path.join(workdir, command), cli, { mode: 0o700 });
   }
+  fs.writeFileSync(path.join(workdir, 'sleep'), '#!/usr/bin/env bash\nrm deployment-lock\n', { mode: 0o700 });
 });
 
 afterEach(() => fs.rmSync(workdir, { recursive: true, force: true }));
@@ -216,6 +241,8 @@ function run(script: string, args: string[] = [], overrides: Record<string, stri
       GITHUB_REPOSITORY_ID: '123',
       GITHUB_RUN_ID: '456',
       GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_REF: 'refs/heads/main',
+      GITHUB_EVENT_NAME: 'push',
       GITHUB_SERVER_URL: 'https://github.com',
       GITHUB_OUTPUT: path.join(workdir, 'output'),
       GITHUB_STEP_SUMMARY: path.join(workdir, 'summary'),
@@ -284,7 +311,7 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
     const result = run('check-foundation.sh', ['preflight']);
     expect(result.status, result.stderr).toBe(0);
     expect(read('output')).toBe('trust_status=match\n');
-    expect(fs.existsSync(path.join(workdir, 'summary'))).toBe(false);
+    expect(read('summary')).toContain('matches the reviewed revision');
     expect(calls().filter(({ tool }) => tool === 'aws').map(({ args }) => args[1])).toEqual(['get-template']);
   });
 
@@ -316,7 +343,8 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(message);
     expect(fs.existsSync(path.join(workdir, 'output'))).toBe(false);
-    expect(fs.existsSync(path.join(workdir, 'summary'))).toBe(false);
+    expect(read('summary')).toContain(message);
+    assertSafeOutput(read('summary'));
     assertSafeOutput(result.stdout + result.stderr);
   });
 
@@ -330,6 +358,65 @@ describe('check-deployment-trust', { timeout: 30_000 }, () => {
 });
 
 describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
+  it.each([
+    { createChangeSetFailed: true },
+    { waitFailed: true, changeSet: { Status: 'CREATE_IN_PROGRESS' } },
+  ])('releases the lock after an unsuccessful change-set plan (%o)', fixture => {
+    configure(fixture);
+    expect(plan().status).toBe(1);
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(false);
+  });
+
+  it.each([
+    [{ terminationProtectionFailed: true }, false],
+    [{ executeError: 'An error occurred (InvalidChangeSetStatus) when calling the ExecuteChangeSet operation: invalid' }, false],
+    [{ executeError: 'An error occurred (Throttling) when calling the ExecuteChangeSet operation: rate exceeded' }, false],
+    [{ executeError: 'aws: [ERROR]: An error occurred (Throttling) when calling the ExecuteChangeSet operation (reached max retries: 0): Fixture rate exceeded' }, false],
+    [{ executeError: '{"Code":"Throttling","Message":"Fixture rate exceeded"}' }, false],
+    [{ executeError: 'An error occurred (ValidationError) when calling the ExecuteChangeSet operation: stack is updating' }, false],
+    [{ executeError: 'An error occurred (Throttling) when calling the ExecuteChangeSet operation (reached max retries: 1): uncertain' }, true],
+    [{ executeError: 'Connection closed before a response was received' }, true],
+  ] as const)('retains the lock only when apply could have reached CloudFormation (%o)', (fixture, retained) => {
+    expect(plan().status).toBe(0);
+    configure(fixture);
+    expect(apply(planDigest()).status).toBe(1);
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(retained);
+  });
+
+  it('plans and applies newer B while A waits and makes A inert', () => {
+    expect(plan().status).toBe(0);
+    const aDigest = planDigest();
+    fs.renameSync(path.join(workdir, 'plan.json'), path.join(workdir, 'a.json'));
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(false);
+    const newer = { GITHUB_RUN_ID: '457' };
+    expect(run('plan-infrastructure.sh', ['plan.json'], newer).status).toBe(0);
+    expect(run('apply-infrastructure.sh', ['plan.json'], { ...newer, PLAN_DIGEST: planDigest() }).status).toBe(0);
+    configure({ latestRun: '457' });
+    expect(run('apply-infrastructure.sh', ['a.json'], { PLAN_DIGEST: aDigest }).stderr).toContain('superseded');
+    const mutations = calls().filter(({ args }) => args[1] === 'execute-change-set');
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]?.args.join(' ')).toContain('infra-foundation-update-457-1/');
+  });
+
+  it('waits for the executing apply to release the lock before inspecting stack state', () => {
+    fs.writeFileSync(path.join(workdir, 'deployment-lock'), 'previous apply');
+    expect(plan().status).toBe(0);
+    const awsCalls = calls().filter(({ tool }) => tool === 'aws').map(({ args }) => args[1]);
+    expect(awsCalls.slice(0, 3)).toEqual(['put-object', 'put-object', 'describe-stacks']);
+    expect(awsCalls.at(-1)).toBe('delete-object');
+  });
+
+  it('requires a new plan when a prior execution invalidates the approved change set', () => {
+    expect(plan().status).toBe(0);
+    fs.writeFileSync(path.join(workdir, 'deployment-lock'), 'previous apply');
+    configure({ changeSet: { ExecutionStatus: 'OBSOLETE' } });
+    const result = apply(planDigest());
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('reviewed change set is no longer available');
+    expect(calls().some(({ args }) => args[1] === 'execute-change-set')).toBe(false);
+    expect(fs.existsSync(path.join(workdir, 'deployment-lock'))).toBe(false);
+  });
+
   it.each([
     ['create', 'ABSENT', 'Add'],
     ['update', 'UPDATE_COMPLETE', 'Modify'],
@@ -351,7 +438,8 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     const applied = apply(planDigest());
     expect(applied.status, applied.stderr).toBe(0);
     expect(calls().filter(({ args }) => args[1] === 'execute-change-set')).toEqual([
-      { tool: 'aws', args: ['cloudformation', 'execute-change-set', '--change-set-name', arn(operation)] },
+      { tool: 'aws', args: ['cloudformation', 'execute-change-set', '--change-set-name', arn(operation),
+        '--client-request-token', `infra-foundation-${operation}-456-1`] },
     ]);
     expect(calls().some(({ args }) => args.includes(`stack-${operation}-complete`))).toBe(true);
     expect(read('summary')).toContain('termination protection enabled');
@@ -406,6 +494,7 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
 
   it.each([
     [{ main: 'b'.repeat(40) }, 'current main revision'],
+    [{ latestRun: '457' }, 'superseded this one'],
     [{ nativeTemplate: { Resources: {} } }, 'CloudFormation template differs'],
     [{ changeSet: { ExecutionStatus: 'OBSOLETE' } }, 'no longer available'],
     [{ changeSet: { Description: 'unbound change set' } }, 'no longer available'],
@@ -416,6 +505,17 @@ describe('CloudFormation plan and apply', { timeout: 30_000 }, () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(message);
     expect(calls().map(({ args }) => args[1])).not.toContain('execute-change-set');
+  });
+
+  it('requires a fresh change set after a rerun before contacting AWS', () => {
+    expect(plan().status).toBe(0);
+    const originalCalls = calls();
+    const result = run('apply-infrastructure.sh', ['plan.json'], {
+      PLAN_DIGEST: planDigest(), GITHUB_RUN_ATTEMPT: '2',
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Reviewed plan does not match this deployment run');
+    expect(calls()).toEqual(originalCalls);
   });
 
   it('rejects a different Lambda package version before contacting AWS', () => {
@@ -511,7 +611,7 @@ describe('budget alerts in the foundation deployment', { timeout: 30_000 }, () =
     configure({ stackStatus });
     const applied = run('apply-infrastructure.sh', ['plan.json'], options);
     expect(applied.status, applied.stderr).toBe(0);
-    expect(calls().filter(({ args }) => args[1] === 'execute-change-set').map(({ args }) => args.at(-1)))
+    expect(calls().filter(({ args }) => args[1] === 'execute-change-set').map(({ args }) => args[args.indexOf('--change-set-name') + 1]))
       .toEqual([`arn:aws:cloudformation:${region}:${account}:changeSet/${changeSet}`]);
     expect(applied.stdout + applied.stderr + read('summary')).not.toContain(email);
   });

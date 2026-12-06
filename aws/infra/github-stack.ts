@@ -1,4 +1,4 @@
-import { Aws, CfnOutput, CfnParameter, DefaultStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { Aws, CfnOutput, CfnParameter, DefaultStackSynthesizer, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import type { Construct } from 'constructs';
@@ -159,6 +159,14 @@ export class GitHubTrustStack extends Stack {
       removalPolicy: RemovalPolicy.RETAIN,
     });
     const packageArn = assets.arnForObjects('lambda/*.zip');
+    const deploymentLock = assets.arnForObjects('locks/infra-foundation');
+    const deploymentLockAccess = [
+      new iam.PolicyStatement({ actions: ['s3:GetObject'], resources: [deploymentLock] }),
+      new iam.PolicyStatement({ actions: ['s3:PutObject'], resources: [deploymentLock],
+        conditions: { StringEquals: { 's3:if-none-match': '*' } } }),
+      new iam.PolicyStatement({ actions: ['s3:DeleteObject'], resources: [deploymentLock],
+        conditions: { Null: { 's3:if-match': 'false' }, StringNotEquals: { 's3:if-match': '*' } } }),
+    ];
     const { names, arns } = budgetResources(this.region, Aws.ACCOUNT_ID, this.partition);
     new iam.ManagedPolicy(this, 'BudgetEvaluatorBoundary', {
       managedPolicyName: names.boundary,
@@ -202,6 +210,7 @@ export class GitHubTrustStack extends Stack {
 
     const planRole = new iam.Role(this, 'PlanRole', {
       roleName: github.planRoleName,
+      maxSessionDuration: Duration.hours(2),
       assumedBy: environmentPrincipal('production-plan'),
       inlinePolicies: {
         PlanFoundation: new iam.PolicyDocument({
@@ -232,6 +241,7 @@ export class GitHubTrustStack extends Stack {
               resources: [packageArn],
               conditions: { StringEquals: { 's3:if-none-match': '*' } },
             }),
+            ...deploymentLockAccess,
           ],
         }),
       },
@@ -239,6 +249,7 @@ export class GitHubTrustStack extends Stack {
 
     const applyRole = new iam.Role(this, 'ApplyRole', {
       roleName: github.applyRoleName,
+      maxSessionDuration: Duration.hours(2),
       assumedBy: environmentPrincipal('production'),
       inlinePolicies: {
         ApplyFoundation: new iam.PolicyDocument({
@@ -256,6 +267,7 @@ export class GitHubTrustStack extends Stack {
               resources: [foundationStackArn],
               conditions: { StringLike: changeSetNameCondition },
             }),
+            ...deploymentLockAccess,
           ],
         }),
       },

@@ -39,6 +39,7 @@ const arn = (suffix: string): unknown => stack.resolve(`arn:${stack.partition}:$
 const stackArn = (name: string) => arn(`cloudformation:${REGION}:${portableAccount}:stack/${name}/*`);
 const [bucketId] = Object.keys(template.findResources('AWS::S3::Bucket'));
 const packages = { 'Fn::Join': ['', [{ 'Fn::GetAtt': [bucketId, 'Arn'] }, '/lambda/*.zip']] };
+const lock = { 'Fn::Join': ['', [{ 'Fn::GetAtt': [bucketId, 'Arn'] }, '/locks/infra-foundation']] };
 const providerArn = arn(`iam::${portableAccount}:oidc-provider/token.actions.githubusercontent.com`);
 const changesetNames = [
   'infra-foundation-create-*',
@@ -148,6 +149,9 @@ describe('GitHub trust stack', () => {
       }),
       allow('s3:GetObject', packages),
       allow('s3:PutObject', packages, { StringEquals: { 's3:if-none-match': '*' } }),
+      allow('s3:GetObject', lock),
+      allow('s3:PutObject', lock, { StringEquals: { 's3:if-none-match': '*' } }),
+      allow('s3:DeleteObject', lock, { Null: { 's3:if-match': 'false' }, StringNotEquals: { 's3:if-match': '*' } }),
     ]);
   });
 
@@ -161,6 +165,9 @@ describe('GitHub trust stack', () => {
       allow('cloudformation:ExecuteChangeSet', stackArn('InfraFoundation'), {
         StringLike: { 'cloudformation:ChangeSetName': changesetNames },
       }),
+      allow('s3:GetObject', lock),
+      allow('s3:PutObject', lock, { StringEquals: { 's3:if-none-match': '*' } }),
+      allow('s3:DeleteObject', lock, { Null: { 's3:if-match': 'false' }, StringNotEquals: { 's3:if-match': '*' } }),
     ]);
   });
 

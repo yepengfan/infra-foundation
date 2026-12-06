@@ -6,10 +6,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/deployment-common.sh"
 
 manifest=${1:?Provide the public plan output path}
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+trap 'release_aws_deployment_lock "$?" "$scratch"' EXIT
 
 validate_template
 expected_template_digest=$(template_digest)
+acquire_aws_deployment_lock plan "$scratch"
+require_current_aws_source
 
 if aws cloudformation describe-stacks --stack-name "$stack" > "$scratch/stack.json" 2> "$scratch/stack.error"; then
   case "$(jq -r '.Stacks[0].StackStatus' "$scratch/stack.json")" in
@@ -48,9 +50,9 @@ else
     fail 'Set a valid BUDGET_ALERT_EMAIL secret in production-plan before adding budget alerts.'
 fi
 unset BUDGET_ALERT_EMAIL
-require_current_main
 arn=$(aws cloudformation create-change-set \
   --stack-name "$stack" --change-set-name "$name" --change-set-type "$change_set_type" \
+  --client-token "$name" \
   --description "$(change_set_description "$operation")" --template-body "file://$template" \
   --role-arn "$EXECUTION_ROLE" --capabilities CAPABILITY_NAMED_IAM --parameters "file://$scratch/parameters.json" --query Id --output text 2>/dev/null) ||
   fail "Could not create the $stack change set. Inspect CloudFormation and the plan role."
@@ -69,7 +71,7 @@ if [[ "$waited" == false ]]; then
     .Status == "FAILED" and ((.StatusReason // "") |
       startswith("The submitted information didn\u0027t contain changes.") or startswith("No updates are to be performed"))
   ' "$plan" > /dev/null; then
-    printf '## Infrastructure plan\n\n%s has no changes.\n' "$stack" >> "$GITHUB_STEP_SUMMARY"
+    printf '## Infrastructure plan\n\n%s has no changes. Approval and apply are skipped.\n' "$stack" >> "$GITHUB_STEP_SUMMARY"
     echo 'has_changes=false' >> "$GITHUB_OUTPUT"
     exit 0
   fi
@@ -77,6 +79,7 @@ if [[ "$waited" == false ]]; then
 fi
 change_set_ready "$plan" "$arn" "$operation" ||
   fail 'The change set is unavailable or contains an unsupported resource change, removal, or replacement.'
+require_current_aws_source
 
 jq -n --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY_ID" --arg run "$GITHUB_RUN_ID" \
   --arg stack "$stack" --arg operation "$operation" --arg changeSet "${arn#"$arn_prefix"}" --arg templateDigest "$expected_template_digest" \
@@ -95,7 +98,7 @@ digest=$(sha256 "$manifest")
     else .Changes[].ResourceChange | "| \(.Action) | \(.LogicalResourceId) | \(.ResourceType) | \(.Replacement // "n/a") |"
     end
   ' "$plan"
-  printf '\nReview this named change set in CloudFormation before approving production.\n'
+  printf '\nApply waits for production approval. Review this named change set in CloudFormation before approving.\n'
   jq -r '
     def usd: split(",") | map(("00" + .) | "\(.[0:-2] | tonumber).\(.[-2:])") | join(", $");
     (.Resources[] | select(.Type == "AWS::Lambda::Function") | .Properties.Environment.Variables) as $vars |
